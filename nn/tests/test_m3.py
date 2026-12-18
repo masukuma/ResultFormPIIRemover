@@ -372,5 +372,49 @@ class ShadowAndScoreTest(unittest.TestCase):
         self.assertAlmostEqual(r["signature"]["precision@0.3"], 1 / 3, places=3)
 
 
+class ResumeTest(unittest.TestCase):
+    def test_only_documents_written_whole_are_kept(self):
+        import hashlib
+        from rfpii_nn import resume
+        sha = lambda b: hashlib.sha256(b).hexdigest()
+        with TempDir() as d:
+            pub = os.path.join(d, "run", "public", "001")
+            os.makedirs(pub)
+            os.makedirs(os.path.join(d, "run", "review"))
+            with open(os.path.join(d, "run", "review", "report.jsonl"), "w") as f:
+                f.write('{"ok": false, "file": "x"}\n{"ok": fa')
+            ledger = []
+            for i, name in enumerate(["good", "cutpdf", "cutmanifest", "lost"]):
+                pdf, src = b"%PDF " + name.encode() * 50, b"source " + name.encode()
+                m = {"source": {"sha256": sha(src)}, "output": {"pdf_sha256": sha(pdf)}}
+                with open(os.path.join(pub, name + ".pdf"), "wb") as f:
+                    f.write(pdf[:20] if name == "cutpdf" else pdf)
+                with open(os.path.join(pub, name + ".manifest.json"), "w") as f:
+                    f.write(json.dumps(m)[:15] if name == "cutmanifest" else json.dumps(m))
+                ledger.append(json.dumps({"seq": i, "prev": "0" * 64 if i == 0 else "h%d" % (i - 1), "entry_hash": "h%d" % i,
+                                          "source_sha256": sha(src), "output_sha256": sha(pdf)}))
+            with open(os.path.join(pub, "orphan.pdf"), "wb") as f:
+                f.write(b"%PDF")
+            with open(os.path.join(d, "run", "public", "ledger.jsonl"), "w") as f:
+                f.write("\n".join(ledger[:3]) + "\n" + ledger[3][:30])  # the last entry cut off
+            r = resume.check_run(os.path.join(d, "run"), apply=False)
+            self.assertEqual((r["published_kept"], r["published_removed"], r["pdf_without_manifest"]), (1, 3, 1))
+            self.assertTrue(r["ledger_last_line_cut"] and r["ledger_chain_ok"])
+            self.assertTrue(os.path.exists(os.path.join(pub, "lost.pdf")))  # nothing changed without --apply
+            r = resume.check_run(os.path.join(d, "run"), apply=True)
+            self.assertEqual(sorted(os.listdir(pub)), ["good.manifest.json", "good.pdf"])
+            self.assertFalse(os.path.exists(os.path.join(d, "run", "review")))
+            self.assertEqual(len(open(os.path.join(d, "run", "public", "ledger.jsonl")).read().splitlines()), 3)
+            self.assertEqual(resume.count(os.path.join(d, "run")), {"published": 1, "held": 0, "total": 1})
+            # the sources against the extraction's list
+            os.makedirs(os.path.join(d, "src", "001"))
+            with open(os.path.join(d, "src", "001", "a.pdf"), "wb") as f:
+                f.write(b"abc")
+            with open(os.path.join(d, "done.jsonl"), "w") as f:
+                f.write(json.dumps({"path": "001/a.pdf", "size": 3, "sha256": sha(b"abc")}) + "\n")
+                f.write(json.dumps({"path": "001/b.pdf", "size": 3, "sha256": sha(b"abd")}) + "\n")
+            self.assertEqual(resume.check_sources(os.path.join(d, "done.jsonl"), os.path.join(d, "src")), {"sources": 2, "sources_bad": 1})
+
+
 if __name__ == "__main__":
     unittest.main()
