@@ -1,9 +1,12 @@
-//! The public library's pages: the search (`/library`), the reader
+//! The public library's pages: the search (`/library/search`), the reader
 //! (`/library/{id}`), its page images, the download (only ever the redacted
 //! PDF), the manifest, and the same as JSON (`/v1/library`); and the
-//! take-down routes. The pages are plain HTML with one stylesheet and one
-//! small script, all served from here under a strict Content-Security-
-//! Policy; every value put in a page is escaped.
+//! take-down routes. The browse pages, by election and area, are in
+//! `browse.rs`. The pages are plain HTML with one stylesheet and two small
+//! scripts, all served from here under a strict Content-Security-Policy;
+//! every value put in a page is escaped. The operator's name, logo, links
+//! and colour are configuration (LIBRARY_ORG_NAME, LIBRARY_LOGO,
+//! LIBRARY_LINKS, LIBRARY_ACCENT).
 
 use axum::Extension;
 use axum::body::Body;
@@ -24,12 +27,15 @@ use crate::server::AppState;
 
 const CSS: &str = include_str!("../../static/library.css");
 const JS: &str = include_str!("../../static/reader.js");
-/// The stylesheet's and script's version, for their URLs (so a new build
+const BROWSE_JS: &str = include_str!("../../static/browse.js");
+/// The stylesheet's and scripts' version, for their URLs (so a new build
 /// is never served from a stale cache).
-static ASSETS: LazyLock<String> = LazyLock::new(|| crate::ids::sha256_hex(format!("{CSS}{JS}").as_bytes())[..12].to_string());
+pub(crate) static ASSETS: LazyLock<String> = LazyLock::new(|| crate::ids::sha256_hex(format!("{CSS}{JS}{BROWSE_JS}").as_bytes())[..12].to_string());
 
 /// Results on a page of the search.
 const PER_PAGE: i64 = 10;
+/// The search page.
+pub(crate) const SEARCH: &str = "/library/search";
 /// The last page of results the search goes to.
 const MAX_PAGE: i64 = 50;
 /// The pages' Content-Security-Policy: nothing but this server's own
@@ -39,7 +45,7 @@ const CSP: &str = "default-src 'none'; img-src 'self' data:; style-src 'self'; s
 // ---------------------------------------------------------------- helpers
 
 /// `s` as HTML text or an attribute value.
-pub fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 8);
     for c in s.chars() {
         match c {
@@ -55,7 +61,7 @@ pub fn esc(s: &str) -> String {
 }
 
 /// `s` as a query-string value.
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
@@ -70,7 +76,7 @@ fn enc(s: &str) -> String {
 }
 
 /// 1234567 as "1,234,567".
-fn thousands(n: i64) -> String {
+pub(crate) fn thousands(n: i64) -> String {
     let d = n.abs().to_string();
     let mut o = String::new();
     for (i, c) in d.chars().enumerate() {
@@ -83,7 +89,7 @@ fn thousands(n: i64) -> String {
 }
 
 /// A size in bytes as people read it.
-fn size(bytes: i64) -> String {
+pub(crate) fn size(bytes: i64) -> String {
     match bytes {
         b if b >= 1_000_000 => format!("{:.1} MB", b as f64 / 1_000_000.0),
         b if b >= 1_000 => format!("{} KB", (b + 500) / 1_000),
@@ -92,14 +98,14 @@ fn size(bytes: i64) -> String {
 }
 
 /// "1 page", "3 pages".
-fn plural(n: i64, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: i64, one: &str, many: &str) -> String {
     format!("{} {}", thousands(n), if n == 1 { one } else { many })
 }
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// "2022-08-09T17:42:01" as "9 Aug 2022, 17:42" (the time only if given).
-fn when(s: &str) -> Option<String> {
+pub(crate) fn when(s: &str) -> Option<String> {
     let (y, m, d) = (s.get(0..4)?, s.get(5..7)?.parse::<usize>().ok()?, s.get(8..10)?.parse::<u32>().ok()?);
     let month = MONTHS.get(m.checked_sub(1)?)?;
     let mut o = format!("{d} {month} {y}");
@@ -110,7 +116,7 @@ fn when(s: &str) -> Option<String> {
 }
 
 /// A timestamp's day, "18 Dec 2026".
-fn day(ts: i64) -> String {
+pub(crate) fn day(ts: i64) -> String {
     let t = crate::clock::rfc3339(ts);
     when(&t[..t.len().min(10)]).unwrap_or(t)
 }
@@ -149,7 +155,7 @@ fn highlight(text: &str, words: &[String]) -> String {
 }
 
 /// "presidential" as "Presidential".
-fn capital(s: &str) -> String {
+pub(crate) fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
@@ -232,7 +238,7 @@ fn plausible_id(id: &str) -> bool {
 
 // ---------------------------------------------------------------- responses
 
-fn secure(h: &mut HeaderMap) {
+pub(crate) fn secure(h: &mut HeaderMap) {
     h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
@@ -241,7 +247,7 @@ fn secure(h: &mut HeaderMap) {
 
 /// An HTML page (errors too: they are marked so the problem-details
 /// middleware lets them through as they are).
-fn html(status: StatusCode, body: String) -> Response {
+pub(crate) fn html(status: StatusCode, body: String) -> Response {
     let mut r = (status, body).into_response();
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
@@ -254,7 +260,7 @@ fn html(status: StatusCode, body: String) -> Response {
 }
 
 /// A file's bytes.
-fn file(bytes: Vec<u8>, ctype: &'static str, cache: &'static str) -> Response {
+pub(crate) fn file(bytes: Vec<u8>, ctype: &'static str, cache: &'static str) -> Response {
     let mut r = Response::new(Body::from(bytes));
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ctype));
@@ -263,31 +269,87 @@ fn file(bytes: Vec<u8>, ctype: &'static str, cache: &'static str) -> Response {
     r
 }
 
-/// The page around a page's content.
-fn layout(s: &AppState, title: &str, head: &str, body_class: &str, content: &str) -> String {
+/// The operator's links above the pages: (label, URL) from LIBRARY_LINKS.
+pub(crate) fn links(cfg: &crate::config::Config) -> Vec<(String, String)> {
+    cfg.library_links.iter().filter_map(|l| l.split_once('=')).map(|(a, b)| (a.trim().to_string(), b.trim().to_string())).collect()
+}
+
+/// The checks of LIBRARY_LINKS, LIBRARY_ACCENT and LIBRARY_LOGO.
+pub fn check_branding(cfg: &crate::config::Config) -> anyhow::Result<()> {
+    for l in &cfg.library_links {
+        let Some((label, url)) = l.split_once('=') else { anyhow::bail!("LIBRARY_LINKS: {l:?} is not LABEL=URL") };
+        let scheme_ok = ["https://", "http://", "mailto:", "tel:"].iter().any(|p| url.trim().starts_with(p));
+        anyhow::ensure!(!label.trim().is_empty() && scheme_ok, "LIBRARY_LINKS: {l:?} is not LABEL=URL with an https, http, mailto or tel URL");
+    }
+    if let Some(a) = &cfg.library_accent {
+        let a = a.trim();
+        anyhow::ensure!(a.len() == 7 && a.starts_with('#') && a[1..].bytes().all(|b| b.is_ascii_hexdigit()), "LIBRARY_ACCENT is a colour as #RRGGBB, not {a:?}");
+    }
+    if let Some(logo) = &cfg.library_logo {
+        anyhow::ensure!(logo_type(logo).is_some(), "LIBRARY_LOGO is a PNG, JPEG, SVG, WebP or GIF file");
+        anyhow::ensure!(logo.is_file(), "LIBRARY_LOGO: {} is not a file", logo.display());
+    }
+    Ok(())
+}
+
+/// A logo's media type, by its extension.
+fn logo_type(p: &std::path::Path) -> Option<&'static str> {
+    match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "svg" => Some("image/svg+xml"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+/// The stylesheet LIBRARY_ACCENT makes, if it is set.
+fn theme_css(cfg: &crate::config::Config) -> Option<String> {
+    cfg.library_accent.as_deref().map(|a| format!(":root {{ --accent: {a}; --brand: {a}; --on-accent: #ffffff; }}\n", a = a.trim()))
+}
+
+/// The theme's version, for its URL.
+fn theme_version(cfg: &crate::config::Config) -> String {
+    crate::ids::sha256_hex(cfg.library_accent.as_deref().unwrap_or("").as_bytes())[..8].to_string()
+}
+
+/// The page around a page's content: the operator's strip (name and
+/// links), the content, the footer.
+pub(crate) fn layout(s: &AppState, title: &str, head: &str, body_class: &str, content: &str) -> String {
     let v = &*ASSETS;
+    let cfg = &s.cfg;
+    let theme = if cfg.library_accent.is_some() { format!("<link rel=\"stylesheet\" href=\"/library/static/theme.css?v={}\">\n", theme_version(cfg)) } else { String::new() };
+    let links: String = links(cfg).iter().map(|(l, u)| format!("<a href=\"{}\">{}</a>", esc(u), esc(l))).collect();
+    let org = cfg.library_org_name.trim();
+    let strip = if org.is_empty() && links.is_empty() {
+        String::new()
+    } else {
+        format!("<div class=\"org\"><span class=\"org-name\">{}</span><nav class=\"org-links\" aria-label=\"Contact and help\">{links}</nav></div>\n", esc(org))
+    };
+    let owner = if org.is_empty() { String::new() } else { format!("{} · ", esc(org)) };
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <title>{title}</title>\n<link rel=\"icon\" href=\"data:,\">\n<link rel=\"stylesheet\" href=\"/library/static/library.css?v={v}\">\n{head}</head>\n\
-         <body class=\"{body_class}\">\n{content}\n<footer class=\"foot\"><p>{lib} · <a href=\"/library\">Search</a> · <a href=\"/v1/library\">JSON</a> · \
-         <a href=\"/v1/openapi.json\">API</a></p></footer>\n</body>\n</html>\n",
+         <title>{title}</title>\n<link rel=\"icon\" href=\"data:,\">\n<link rel=\"stylesheet\" href=\"/library/static/library.css?v={v}\">\n{theme}{head}</head>\n\
+         <body class=\"{body_class}\">\n{strip}{content}\n<footer class=\"foot\"><p>{owner}{lib} · <a href=\"/library/elections\">Elections</a> · <a href=\"{SEARCH}\">Search</a> · \
+         <a href=\"/v1/library/elections\">JSON</a> · <a href=\"/v1/openapi.json\">API</a></p></footer>\n</body>\n</html>\n",
         title = esc(title),
-        lib = esc(&s.cfg.library_title),
+        lib = esc(&cfg.library_title),
     )
 }
 
 /// The page that says a document isn't there.
-fn missing(s: &AppState) -> Response {
+pub(crate) fn missing(s: &AppState) -> Response {
     let content = format!(
         "{top}<main class=\"message\"><h1>This form is not in the library</h1><p>It may have been taken down, or the link is mistyped.</p>\
-         <p><a href=\"/library\">Search the library</a></p></main>",
-        top = top_bar(s, &Params::default())
+         <p><a href=\"/library\">Browse the library</a> or <a href=\"/library/search\">search it</a></p></main>",
+        top = top_bar(s, "", false)
     );
     html(StatusCode::NOT_FOUND, layout(s, &format!("Not found · {}", s.cfg.library_title), "", "plain", &content))
 }
 
 /// The sentence on what the pages show and what the download is.
-fn pages_note(s: &AppState) -> &'static str {
+pub(crate) fn pages_note(s: &AppState) -> &'static str {
     if s.cfg.library_pages == "original" {
         "Pages are shown as the forms were submitted, personal data included. Every download is the PDF with that personal data removed."
     } else {
@@ -347,19 +409,22 @@ impl Params {
         if p.page > 1 {
             parts.push(format!("page={}", p.page));
         }
-        if parts.is_empty() { "/library".into() } else { format!("/library?{}", parts.join("&amp;")) }
+        if parts.is_empty() { SEARCH.into() } else { format!("{SEARCH}?{}", parts.join("&amp;")) }
     }
 }
 
-fn top_bar(s: &AppState, p: &Params) -> String {
+/// The top of every page but the reader: the logo and the library's name,
+/// and the search box (holding `q`).
+pub(crate) fn top_bar(s: &AppState, q: &str, by_date: bool) -> String {
+    let logo = if s.cfg.library_logo.is_some() { format!("<img class=\"logo\" src=\"/library/static/logo?v={}\" alt=\"\" height=\"36\">", *ASSETS) } else { String::new() };
     format!(
-        "<header class=\"top\"><a class=\"brand\" href=\"/library\">{lib}</a>\
-         <form class=\"search\" action=\"/library\" method=\"get\" role=\"search\">\
-         <input type=\"search\" name=\"q\" value=\"{q}\" placeholder=\"County, polling station, constituency, form 34A…\" aria-label=\"Search the library\" maxlength=\"200\">\
+        "<header class=\"top\"><a class=\"brand\" href=\"/library\">{logo}<span>{lib}</span></a>\
+         <form class=\"search\" action=\"{SEARCH}\" method=\"get\" role=\"search\">\
+         <input type=\"search\" name=\"q\" value=\"{q}\" placeholder=\"Polling station, centre, ward, county, form 34A…\" aria-label=\"Search the library\" maxlength=\"200\">\
          {sort}<button type=\"submit\">Search</button></form></header>",
         lib = esc(&s.cfg.library_title),
-        q = esc(&p.q),
-        sort = if p.by_date { "<input type=\"hidden\" name=\"sort\" value=\"date\">" } else { "" },
+        q = esc(q),
+        sort = if by_date { "<input type=\"hidden\" name=\"sort\" value=\"date\">" } else { "" },
     )
 }
 
@@ -476,7 +541,7 @@ fn pager(p: &Params, total: i64) -> String {
     o
 }
 
-/// `GET /library`: the search page.
+/// `GET /library/search`: the search page.
 pub async fn search_page(State(s): State<AppState>, query: Result<Query<Vec<(String, String)>>, QueryRejection>) -> ApiResult<Response> {
     let pairs = query.map(|Query(q)| q).unwrap_or_default();
     let p = Params::parse(&pairs);
@@ -527,7 +592,7 @@ pub async fn search_page(State(s): State<AppState>, query: Result<Query<Vec<(Str
     main.push_str("</main>");
     // nothing to narrow or order when nothing matched
     let side = if found.total > 0 || p.filtered() { facets(&p, &found) } else { String::new() };
-    let content = format!("{}<div class=\"results-layout\">{}{}</div>", top_bar(&s, &p), main, side);
+    let content = format!("{}<div class=\"results-layout\">{}{}</div>", top_bar(&s, &p.q, p.by_date), main, side);
     let title = if p.q.is_empty() { s.cfg.library_title.clone() } else { format!("{} · {}", p.q, s.cfg.library_title) };
     let head = "<link rel=\"alternate\" type=\"application/json\" href=\"/v1/library\">\n";
     Ok(html(StatusCode::OK, layout(&s, &title, head, "search-page", &content)))
@@ -556,20 +621,84 @@ async fn doc(s: &AppState, id: String, count: Option<bool>) -> ApiResult<Option<
     .await
 }
 
-fn reader(s: &AppState, d: &Doc) -> String {
+/// Where a document is, for its reader: the areas above it, and the
+/// forms of its station before and after it.
+fn place_nav(d: &Doc, p: &crate::areas::DocPlace) -> String {
+    let e = &p.election;
+    let mut crumbs = format!("<li><a href=\"/library/elections/{}\">{}</a></li>", esc(&e.id), esc(&e.name));
+    let mut path = format!("/library/elections/{}", e.id);
+    for (i, (code, name)) in p.crumbs.iter().enumerate() {
+        if i > 0 {
+            path = super::browse::area_path(&e.id, code);
+        }
+        let label = if code.len() == 15 {
+            name.clone()
+        } else if i == 0 {
+            "Kenya".to_string()
+        } else {
+            name.clone()
+        };
+        if code.len() == 15 {
+            let _ = write!(crumbs, "<li aria-current=\"page\">{}</li>", esc(&label));
+        } else {
+            let q = d.meta.series.as_deref().filter(|s| *s != "A").map(|s| format!("?series={s}")).unwrap_or_default();
+            let _ = write!(crumbs, "<li><a href=\"{}{q}\">{}</a></li>", esc(&path), esc(&label));
+        }
+    }
+    let step = |rel: &str, x: &Option<(String, String)>| match x {
+        Some((id, name)) if rel == "prev" => format!("<a rel=\"prev\" href=\"/library/{}\" title=\"The same form at the station before\">‹ {}</a>", esc(id), esc(name)),
+        Some((id, name)) => format!("<a rel=\"next\" href=\"/library/{}\" title=\"The same form at the station after\">{} ›</a>", esc(id), esc(name)),
+        None => String::new(),
+    };
+    let stepper = if p.prev.is_some() || p.next.is_some() { format!("<span class=\"stepper\">{}{}</span>", step("prev", &p.prev), step("next", &p.next)) } else { String::new() };
+    format!("<nav class=\"doc-crumbs\" aria-label=\"Where this form is from\"><ol class=\"crumbs\">{crumbs}</ol>{stepper}</nav>")
+}
+
+/// The other forms of a document's station (or tallied area), with each
+/// one's status.
+fn others_section(d: &Doc, p: &crate::areas::DocPlace) -> String {
+    let heading = match d.meta.area_code.as_deref().map(str::len) {
+        Some(15) => "Other forms at this polling station".to_string(),
+        Some(n) => format!("Other tallies of this {}", crate::areas::level_label(n).to_lowercase()),
+        None => return String::new(),
+    };
+    if p.others.is_empty() {
+        return format!("<section><h2>{heading}</h2><p class=\"small\">No other form of this station is listed.</p></section>");
+    }
+    let mut o = format!("<section><h2>{heading}</h2><ul class=\"others\">");
+    for r in &p.others {
+        let what = match (r.position.and_then(crate::areas::position), &r.doc) {
+            (Some(pos), Some(doc)) => format!("{} <span class=\"n\">Form {}</span>", esc(pos.short), esc(doc.form.as_deref().unwrap_or(""))),
+            (Some(pos), None) => esc(pos.short),
+            (None, _) => "Form".into(),
+        };
+        match &r.doc {
+            Some(doc) => {
+                let _ = write!(o, "<li><a href=\"/library/{}\">{what}</a><span class=\"status ok\">Reported</span></li>", esc(&doc.id));
+            }
+            None => {
+                let _ = write!(o, "<li><span>{what}</span><span class=\"status pending\">Pending</span></li>");
+            }
+        }
+    }
+    o.push_str("</ul></section>");
+    o
+}
+
+fn reader(s: &AppState, d: &Doc, place: Option<&crate::areas::DocPlace>) -> String {
     let shown = s.cfg.library_pages.as_str();
     let (id, m) = (&d.id, &d.meta);
     let n = d.page_count(shown);
     let base = s.cfg.public_base_url.trim_end_matches('/');
     let url = format!("{base}/library/{id}");
-    let place = where_line(d);
+    let where_ = where_line(d);
     let removed = removed_words(d);
 
     let mut head = String::new();
     let mut meta = |name: &str, content: &str| {
         let _ = writeln!(head, "<meta name=\"{name}\" content=\"{}\">", esc(content));
     };
-    meta("description", &format!("{}. {}", if place.is_empty() { &m.title } else { &place }, pages_note(s)));
+    meta("description", &format!("{}. {}", if where_.is_empty() { &m.title } else { &where_ }, pages_note(s)));
     // what Google Scholar and reference managers read; no page images
     meta("citation_title", &m.title);
     meta("citation_publisher", &s.cfg.library_title);
@@ -624,19 +753,43 @@ fn reader(s: &AppState, d: &Doc) -> String {
             let _ = write!(about, "<dt>{}</dt><dd>{}</dd>", esc(k), v);
         }
     };
+    // the register's names of the areas, with their codes
+    let named = |len: usize| -> Option<String> {
+        let (code, name) = place?.crumbs.iter().find(|(c, _)| c.len() == len)?;
+        Some(format!("{} <span class=\"n\">{}</span>", esc(name), esc(&code[code.len() - crate::areas::segments(code).last()?.len()..])))
+    };
     row("Form", m.form.as_deref().map(esc));
+    row("Position", m.position.as_deref().and_then(crate::areas::position).map(|p| esc(p.name)));
+    if let Some(p) = place {
+        row(
+            "Election",
+            Some(match d.election_date.as_deref().and_then(when) {
+                Some(day) => format!("<a href=\"/library/elections/{}\">{}</a>, {}", esc(&p.election.id), esc(&p.election.name), esc(&day)),
+                None => format!("<a href=\"/library/elections/{}\">{}</a>", esc(&p.election.id), esc(&p.election.name)),
+            }),
+        );
+    }
+    if place.is_none() {
+        row(
+            "Election",
+            match (&m.election, &m.year) {
+                (Some(e), Some(y)) => Some(esc(&format!("{}, {y}", capital(e)))),
+                (Some(e), None) => Some(esc(&capital(e))),
+                (None, y) => y.as_deref().map(esc),
+            },
+        );
+    }
+    row("County", named(3).or_else(|| m.county.as_deref().map(|c| esc(&library::county_name(c).map(|nm| format!("{nm} ({c})")).unwrap_or_else(|| c.to_string())))));
+    row("Constituency", named(6).or_else(|| m.constituency.as_deref().map(esc)));
+    row("Ward", named(10).or_else(|| m.ward.as_deref().map(esc)));
+    row("Polling centre", named(13));
     row(
-        "Election",
-        match (&m.election, &m.year) {
-            (Some(e), Some(y)) => Some(esc(&format!("{}, {y}", capital(e)))),
-            (Some(e), None) => Some(esc(&capital(e))),
-            (None, y) => y.as_deref().map(esc),
-        },
+        "Polling station",
+        m.station.as_deref().map(|st| match place.and_then(|p| p.crumbs.iter().find(|(c, _)| c.len() == 15)) {
+            Some((_, name)) => format!("{}<br><code>{}</code>", esc(name), esc(st)),
+            None => format!("<code>{}</code>", esc(st)),
+        }),
     );
-    row("County", m.county.as_deref().map(|c| esc(&library::county_name(c).map(|nm| format!("{nm} ({c})")).unwrap_or_else(|| c.to_string()))));
-    row("Constituency", m.constituency.as_deref().map(esc));
-    row("Ward", m.ward.as_deref().map(esc));
-    row("Polling station", m.station.as_deref().map(|st| format!("<code>{}</code>", esc(st))));
     row("Captured", m.captured_at.as_deref().and_then(when).map(|t| esc(&t)));
     row("Pages", Some(n.to_string()));
     row("Published", Some(esc(&day(d.published_at))));
@@ -651,9 +804,15 @@ fn reader(s: &AppState, d: &Doc) -> String {
     };
     let cite = format!("{}. {}, {}. {}", m.title, s.cfg.library_title, day(d.published_at), url);
 
+    let (back_href, back_label) = match (place, d.area_href()) {
+        (Some(p), Some(h)) => (h, p.crumbs.iter().rev().find(|(c, _)| c.len() < 15).map(|(c, n)| if c.is_empty() { "Kenya".to_string() } else { n.clone() }).unwrap_or_default()),
+        _ => ("/library".to_string(), "Library".to_string()),
+    };
+    let nav = place.map(|p| place_nav(d, p)).unwrap_or_default();
+    let others = place.map(|p| others_section(d, p)).unwrap_or_default();
     let content = format!(
         "<header class=\"bar\">\
-           <a class=\"back\" href=\"/library\" aria-label=\"Back to the library\">‹<span> Library</span></a>\
+           <a class=\"back\" href=\"{back_href}\" aria-label=\"Back to {back_aria}\">‹<span> {back_label}</span></a>\
            <div class=\"doc-head\"><h1>{title}</h1><p>{place}</p></div>\
            <div class=\"tools\" id=\"tools\" hidden>\
              <button type=\"button\" data-zoom=\"out\" aria-label=\"Zoom out\" title=\"Zoom out (−)\">−</button>\
@@ -664,10 +823,10 @@ fn reader(s: &AppState, d: &Doc) -> String {
            </div>\
            <a class=\"download\" href=\"/library/{id}/download\"><span>Download PDF</span><small>personal data removed</small></a>\
          </header>\
-         <p class=\"notice\" role=\"note\">{notice}</p>\
+         {nav}<p class=\"notice\" role=\"note\">{notice}</p>\
          <div class=\"reader\">{rail}{pages}\
            <aside class=\"info\">\
-             <section><h2>About this form</h2>{about}</section>\
+             <section><h2>About this form</h2>{about}</section>{others}\
              <section><h2>Removed from the download</h2>{masked}<a class=\"button\" href=\"/library/{id}/download\">Download PDF · {bytes}</a></section>\
              <section><h2>Check it</h2><p>The PDF's SHA-256 is <code>{pdf_sha}</code>. Its <a href=\"/library/{id}/manifest.json\">manifest</a> records what was masked; \
                anyone can check the two with <code>POST /v1/verify</code>.</p><p class=\"small\">Made from <code>{src}</code> (SHA-256 <code>{src_sha}</code>).</p></section>\
@@ -675,12 +834,15 @@ fn reader(s: &AppState, d: &Doc) -> String {
            </aside>\
          </div>",
         title = esc(&m.title),
-        place = esc(&place),
+        place = esc(&where_),
         bytes = size(d.pdf_bytes),
         pdf_sha = esc(&m.pdf_sha256),
         src = esc(&m.source_name),
         src_sha = esc(&m.source_sha256),
         cite = esc(&cite),
+        back_href = esc(&back_href),
+        back_aria = esc(&back_label),
+        back_label = esc(&back_label),
     );
     layout(s, &format!("{} · {}", m.title, s.cfg.library_title), &head, "reader-page", &content)
 }
@@ -688,7 +850,11 @@ fn reader(s: &AppState, d: &Doc) -> String {
 /// `GET /library/{id}`: the reader.
 pub async fn read(State(s): State<AppState>, method: Method, Path(id): Path<String>) -> ApiResult<Response> {
     match doc(&s, id, (method == Method::GET).then_some(false)).await? {
-        Some(d) => Ok(html(StatusCode::OK, reader(&s, &d))),
+        Some(d) => {
+            let doc_id = d.id.clone();
+            let place = db(&s, move |c| crate::areas::doc_place(c, &doc_id)).await?;
+            Ok(html(StatusCode::OK, reader(&s, &d, place.as_ref())))
+        }
         None => Ok(missing(&s)),
     }
 }
@@ -734,12 +900,22 @@ pub async fn manifest(State(s): State<AppState>, Path(id): Path<String>) -> ApiR
     Ok(file(bytes, "application/json", "public, max-age=3600"))
 }
 
-/// `GET /library/static/{file}`: the pages' stylesheet and script.
-pub async fn asset(Path(name): Path<String>) -> ApiResult<Response> {
+/// `GET /library/static/{file}`: the pages' stylesheet and scripts, the
+/// operator's theme (LIBRARY_ACCENT) and logo (LIBRARY_LOGO).
+pub async fn asset(State(s): State<AppState>, Path(name): Path<String>) -> ApiResult<Response> {
+    let none = || ApiError::new(StatusCode::NOT_FOUND, Some("not-found"), "Not found", "no such file");
     match name.as_str() {
         "library.css" => Ok(file(CSS.as_bytes().to_vec(), "text/css; charset=utf-8", "public, max-age=86400")),
         "reader.js" => Ok(file(JS.as_bytes().to_vec(), "text/javascript; charset=utf-8", "public, max-age=86400")),
-        _ => Err(ApiError::new(StatusCode::NOT_FOUND, Some("not-found"), "Not found", "no such file")),
+        "browse.js" => Ok(file(BROWSE_JS.as_bytes().to_vec(), "text/javascript; charset=utf-8", "public, max-age=86400")),
+        "theme.css" => theme_css(&s.cfg).map(|c| file(c.into_bytes(), "text/css; charset=utf-8", "public, max-age=86400")).ok_or_else(none),
+        "logo" => {
+            let path = s.cfg.library_logo.as_ref().ok_or_else(none)?;
+            let ctype = logo_type(path).ok_or_else(none)?;
+            let bytes = tokio::fs::read(path).await.map_err(|_| none())?;
+            Ok(file(bytes, ctype, "public, max-age=86400"))
+        }
+        _ => Err(none()),
     }
 }
 
@@ -876,12 +1052,12 @@ mod tests {
         let pairs = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
         let p = Params::parse(&pairs(&[("q", " garissa "), ("form", "34a"), ("county", "7"), ("year", "2022"), ("sort", "date"), ("page", "3"), ("x", "y")]));
         assert_eq!(p, Params { q: "garissa".into(), form: Some("34A".into()), county: Some("007".into()), year: Some("2022".into()), by_date: true, page: 3 });
-        assert_eq!(p.href(|q| q.page = 2), "/library?q=garissa&amp;form=34A&amp;county=007&amp;year=2022&amp;sort=date&amp;page=2");
-        assert_eq!(p.href(|q| (q.form, q.county) = (None, None)), "/library?q=garissa&amp;year=2022&amp;sort=date");
+        assert_eq!(p.href(|q| q.page = 2), "/library/search?q=garissa&amp;form=34A&amp;county=007&amp;year=2022&amp;sort=date&amp;page=2");
+        assert_eq!(p.href(|q| (q.form, q.county) = (None, None)), "/library/search?q=garissa&amp;year=2022&amp;sort=date");
         let bad = Params::parse(&pairs(&[("form", "<script>"), ("county", "99"), ("year", "22"), ("page", "-4")]));
         assert_eq!(bad, Params { page: 1, ..Default::default() });
         assert_eq!(Params::parse(&pairs(&[("page", "100000")])).page, MAX_PAGE);
-        assert_eq!(Params::default().href(|_| {}), "/library");
+        assert_eq!(Params::default().href(|_| {}), "/library/search");
     }
 
     #[test]

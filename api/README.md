@@ -133,6 +133,11 @@ Each setting is an environment variable and a flag of the same name
 | `LIBRARY_PAGES` | `original` | what the library's reader shows: `original` (the forms as submitted, personal data included) or `redacted`; the download is always the redacted PDF |
 | `LIBRARY_TITLE` | `Results library` | the library's name, at the top of its pages |
 | `LIBRARY_PAGE_WIDTH` | `1400` | width of the library's page images, px (400 to 4000) |
+| `LIBRARY_ORG_NAME` | none | the organisation running the library, in a strip above every page and in the footer |
+| `LIBRARY_LOGO` | none | a logo file (PNG, JPEG, SVG, WebP or GIF) shown beside the library's name |
+| `LIBRARY_LINKS` | none | links in the organisation's strip, `LABEL=URL,...` (https, http, mailto or tel), e.g. `FAQ=https://example.org/faq,Contact=mailto:info@example.org` |
+| `LIBRARY_ACCENT` | none (a neutral blue) | the pages' accent colour, `#RRGGBB` |
+| `LIBRARY_ZIP_MAX_FORMS` | `2000` | the most forms one "Download all" zip of an area holds |
 | `LIBRARY_RATE_LIMIT_PER_SEC`, `LIBRARY_RATE_LIMIT_BURST` | `5`, `120` | the token bucket of each IP address on the library's pages, images and JSON |
 | `TRUST_FORWARDED_FOR` | `false` | take the client's address from the last `X-Forwarded-For` entry (behind a proxy only) |
 | `CORS_ALLOW_ORIGINS` | none (CORS off) | origins browsers may call the API from |

@@ -10,6 +10,8 @@ mod files;
 mod jobs;
 mod library;
 mod ops;
+mod portal;
 mod real;
+mod scale;
 mod stripe;
 mod webhooks;

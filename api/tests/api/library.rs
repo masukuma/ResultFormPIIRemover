@@ -85,7 +85,7 @@ async fn a_publishers_forms_are_searched_read_and_downloaded_redacted() {
     problem(get(&t, "/v1/library?sort=title").await, 400).await;
 
     // the search page
-    let r = get(&t, "/library").await;
+    let r = get(&t, "/library/search").await;
     assert_eq!((r.status().as_u16(), header(&r, "content-type")), (200, "text/html; charset=utf-8"));
     assert!(header(&r, "content-security-policy").contains("script-src 'self'"));
     assert_eq!(header(&r, "x-content-type-options"), "nosniff");

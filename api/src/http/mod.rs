@@ -27,6 +27,7 @@ use crate::server::AppState;
 pub mod account;
 pub mod admin;
 pub mod billing;
+pub mod browse;
 pub mod files;
 pub mod jobs;
 pub mod keys;
@@ -66,6 +67,7 @@ pub fn router(state: AppState) -> (Router, Vec<(Method, &'static str)>) {
     let cfg = state.cfg.clone();
     let upload_limit = axum::extract::DefaultBodyLimit::max(cfg.max_upload_bytes as usize + 64 * 1024);
     let verify_limit = axum::extract::DefaultBodyLimit::max(cfg.max_verify_bytes as usize);
+    let load_limit = axum::extract::DefaultBodyLimit::max(browse::LOAD_LIMIT);
 
     let ops = Routes::new().add(Method::GET, "/healthz", get(ops::healthz)).add(Method::GET, "/readyz", get(ops::readyz)).add(Method::GET, "/metrics", get(ops::metrics)).add(
         Method::POST,
@@ -81,13 +83,19 @@ pub fn router(state: AppState) -> (Router, Vec<(Method, &'static str)>) {
 
     // the public library: its own per-IP limit, as a reader loads many images
     let library = Routes::new()
-        .add(Method::GET, "/library", get(library::search_page))
+        .add(Method::GET, "/library", get(browse::home))
+        .add(Method::GET, "/library/search", get(library::search_page))
+        .add(Method::GET, "/library/elections", get(browse::elections_page))
+        .add(Method::GET, "/library/elections/{election}", get(browse::election_page))
+        .add(Method::GET, "/library/elections/{election}/{*path}", get(browse::area_page))
         .add(Method::GET, "/library/static/{file}", get(library::asset))
         .add(Method::GET, "/library/{id}", get(library::read))
         .add(Method::GET, "/library/{id}/pages/{file}", get(library::page_image))
         .add(Method::GET, "/library/{id}/download", get(library::download))
         .add(Method::GET, "/library/{id}/manifest.json", get(library::manifest))
         .add(Method::GET, "/v1/library", get(library::list))
+        .add(Method::GET, "/v1/library/elections", get(browse::elections_json))
+        .add(Method::GET, "/v1/library/areas", get(browse::areas_json))
         .add(Method::GET, "/v1/library/{id}", get(library::get));
 
     let private = Routes::new()
@@ -124,7 +132,10 @@ pub fn router(state: AppState) -> (Router, Vec<(Method, &'static str)>) {
         .add(Method::POST, "/v1/admin/accounts/{id}/credit-adjustments", post(admin::adjust_credits))
         .add(Method::POST, "/v1/admin/accounts/{id}/keys", post(admin::create_key))
         .add(Method::GET, "/v1/admin/jobs/{id}", get(admin::get_job))
-        .add(Method::DELETE, "/v1/admin/library/{id}", delete(library::admin_take_down));
+        .add(Method::DELETE, "/v1/admin/library/{id}", delete(library::admin_take_down))
+        .add(Method::PUT, "/v1/admin/library/elections/{election}", put(browse::put_election).layer(load_limit))
+        .add(Method::DELETE, "/v1/admin/library/elections/{election}", delete(browse::delete_election))
+        .add(Method::PUT, "/v1/admin/library/elections/{election}/register", put(browse::put_register).layer(load_limit));
 
     let mut table = Vec::new();
     for r in [&ops, &public, &library, &private, &admin] {

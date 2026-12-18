@@ -279,9 +279,14 @@ verify a published form. It runs `rfpii job` for each job and counts each
 released form against 5 free forms (once per account), then against form credits sold
 in packages of 100 at $0.35 a form, plus the card fee and VAT
 ([PRICING.md](PRICING.md)). Accounts the operator allows can publish
-their released forms in a public library: a search page and a reader at
-`/library`, where the download is always the redacted PDF (`rfpii pages`
-makes the page images). See [API.md](API.md).
+their released forms in a public library at `/library`, browsed as a
+results portal is (an election, then Kenya, county, constituency, ward,
+polling centre, and a row per station and position, with "Reported X of
+Y" from the election's register of polling stations and a zip of any
+area's forms), searched, and read page by page; the download is always the
+redacted PDF (`rfpii pages` makes the page images). The operator loads the
+elections and registers and sets the name, logo and links. See
+[API.md](API.md).
 
 ## A local neural network (design; its data built)
 

@@ -14,6 +14,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (2, include_str!("../migrations/0002_packages.sql")),
     (3, include_str!("../migrations/0003_library.sql")),
     (4, include_str!("../migrations/0004_refunds.sql")),
+    (5, include_str!("../migrations/0005_library_portal.sql")),
 ];
 
 /// How long a statement waits for another connection's write lock.
@@ -118,9 +119,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rfpii-api-db-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("x.sqlite3")).unwrap();
-        assert_eq!(db.migrate().unwrap(), vec![1, 2, 3, 4]);
+        assert_eq!(db.migrate().unwrap(), vec![1, 2, 3, 4, 5]);
         assert!(db.migrate().unwrap().is_empty());
-        assert_eq!(db.version().unwrap(), 4);
+        assert_eq!(db.version().unwrap(), 5);
         // foreign keys are on again for the connections that follow
         let fk: i64 = db.with(|c| Ok(c.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?)).unwrap();
         assert_eq!(fk, 1);
@@ -154,7 +155,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(db.migrate().unwrap(), vec![2, 3, 4]);
+        assert_eq!(db.migrate().unwrap(), vec![2, 3, 4, 5]);
         let prices = crate::billing::Prices {
             free_forms: 5,
             rates: crate::quote::Rates { package_forms: 100, package_price_cents: 3500, vat_basis_points: 1600, card_fee_basis_points: 440, card_fee_fixed_cents: 30 },
@@ -215,7 +216,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(db.migrate().unwrap(), vec![4]);
+        assert_eq!(db.migrate().unwrap(), vec![4, 5]);
         db.with(|c| {
             let p = crate::purchases::load_any(c, "pur_1")?.unwrap();
             assert_eq!((p.status.as_str(), p.quote.total_cents, p.stripe_session_id.as_deref(), p.refunded_cents, p.forms_taken_back), ("paid", 4315, Some("cs_1"), 0, 0));

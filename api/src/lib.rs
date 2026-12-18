@@ -5,6 +5,7 @@
 //! then against form credits bought in packages (PRICING.md). See API.md.
 
 pub mod accounts;
+pub mod areas;
 pub mod audit;
 pub mod auth;
 pub mod billing;

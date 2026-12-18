@@ -50,6 +50,8 @@ impl AppState {
         }
         let db = Db::open(&cfg.db_path())?;
         db.migrate()?;
+        // documents published before the library browsed by election and area
+        db.with(|c| crate::library::backfill(c, &cfg.data_dir))?;
         let http = reqwest::Client::builder()
             .user_agent(concat!("rfpii-api/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(30))
