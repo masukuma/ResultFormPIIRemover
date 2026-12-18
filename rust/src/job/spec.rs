@@ -5,14 +5,14 @@
 //! inputs: [/data/2013/IEBC2/]
 //! instructions: |
 //!   Hide ID numbers completely. Keep the phone prefixes.
-//! policy: {ids: whole}          # optional: used when no model compiles the instructions
+//! policy: {ids: whole}          # optional: the operator's choices; a policy compiled from the instructions fills the rest, and may hide more, never less
 //! outputs: /jobs/2013-34
 //! sign_key: /keys/signing_key.pem
 //! controller: /keys/controller.json
 //! dpia: {reference: ODPC/DPIA/2026/14, submitted_on: 2026-08-01, status: submitted}
 //! templates: /opt/rfpii/templates
 //! held_pages: cloud             # or none (the default)
-//! models: {orchestrator: [qwen3.5:397b], vision: [gemma4:31b]}
+//! models: {orchestrator: [gpt-oss:120b, kimi-k2.6], vision: [gemma4:31b]}
 //! budget: {model_requests: 20000, hours: 12}
 //! ```
 
@@ -106,8 +106,9 @@ pub struct JobFile {
     /// free text from the requester
     #[serde(default)]
     pub instructions: String,
-    /// the policy, structured (`policy::Policy`): used when no model
-    /// compiles the instructions
+    /// the policy, structured (`policy::Policy`): the operator's choices,
+    /// which a policy compiled from the instructions may only add to or
+    /// make hide more (`Policy::with_job_file`)
     pub policy: Option<Value>,
     pub outputs: PathBuf,
     pub sign_key: PathBuf,

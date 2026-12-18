@@ -1,7 +1,10 @@
 //! The release gate (HARNESS.md §9), checked by code, per group, against
 //! what the tools recorded; and the release of the groups that pass: their
 //! PDFs and manifests copied to `public/`, each entered in its ledger, and
-//! a signed batch root over what was released.
+//! a signed batch root over what was released. What an earlier run
+//! released and this one does not (its group held, or it held or
+//! quarantined now) is taken down from `public/` to `public-withdrawn/`,
+//! journalled and reported: `public/` holds only what this run released.
 
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -96,11 +99,52 @@ fn publish(job: &Job, u: &Unit) -> Result<String> {
     Ok(digest)
 }
 
+/// Every unit of the plan with a PDF in `public/` that this run did not
+/// release (`published` by group; `held`: the groups the gate held, and
+/// why) taken down, PDF and manifest, to `public-withdrawn/`, with why,
+/// journalled and on its group's state for the report. The ledger keeps
+/// their entries (they were published); the same manifest released again
+/// later verifies as before. (A manifest left in `public/` without its PDF
+/// is one `rfpii withdraw` took down, and stays as its record.)
+fn take_down_unreleased(job: &mut Job, published: &BTreeMap<String, Vec<Unit>>, held: &BTreeMap<String, String>) -> Result<()> {
+    let public = job.dir.join("public");
+    let groups = job.plan.groups.clone();
+    let held_units: BTreeMap<String, String> = job.held_units().into_iter().map(|(u, r)| (u.name(), r)).collect();
+    for g in &groups {
+        let released: Vec<String> = match held.get(&g.id) {
+            Some(_) => vec![],
+            None => published.get(&g.id).map(|us| us.iter().map(Unit::name).collect()).unwrap_or_default(),
+        };
+        for u in g.units.iter().filter(|u| !released.contains(&u.name())) {
+            if !u.at(&public, ".pdf").exists() {
+                continue;
+            }
+            let why = match held.get(&g.id) {
+                Some(w) => format!("the release gate held its group: {}", w),
+                None => match (job.checks.get(&u.name()).and_then(|c| c.quarantined.clone()), held_units.get(&u.name())) {
+                    (Some(q), _) => format!("quarantined: {}", q),
+                    (None, Some(r)) => format!("held: {}", crate::annex::normalise_reason(r)),
+                    (None, None) if job.quarantined(u) => "quarantined in an earlier run".to_string(),
+                    (None, None) => "not staged in this run".to_string(),
+                },
+            };
+            let rel = crate::process::output_rel(&u.rel, u.page, ".pdf");
+            let Some(to) = crate::process::take_down(&public, &rel, &json!({"document": u.name(), "group": g.id, "why": why}))? else { continue };
+            let rec = json!({"document": u.name(), "why": why, "moved_to": to.to_string_lossy()});
+            job.journal.tool("release", "take_down", json!({"document": u.name(), "why": why}), &rec)?;
+            job.groups.entry(g.id.clone()).or_default().withdrawn.push(rec);
+        }
+    }
+    Ok(())
+}
+
 /// Phase 8: the gate for each group, and the release of those that pass;
 /// a signed batch root over what was released in this run.
 pub fn release(job: &mut Job) -> Result<()> {
     let published = job.published();
     let mut batch: Vec<Value> = Vec::new();
+    // groups the gate held, and why
+    let mut held: BTreeMap<String, String> = BTreeMap::new();
     for (gid, units) in &published {
         let conds = conditions(job, gid, units);
         let pass = conds.iter().all(|(_, ok, _)| *ok) && job.stopped.is_none();
@@ -115,7 +159,11 @@ pub fn release(job: &mut Job) -> Result<()> {
         let state = job.groups.entry(gid.clone()).or_default();
         state.gate = conds;
         state.released = if pass { units.len() } else { 0 };
+        if !pass {
+            held.insert(gid.clone(), failed.join("; "));
+        }
     }
+    take_down_unreleased(job, &published, &held)?;
     if batch.is_empty() {
         return Ok(());
     }

@@ -1,10 +1,16 @@
 //! How many pages are looked at, and which (HARNESS.md §4.3, §4.5, §8).
 //!
 //! The leak-rate bound: pages of a group below the risk threshold are
-//! sampled at random until the leaks that could remain are bounded below
-//! 0.5% at 95% confidence. No leak in 600 pages bounds the rate at
-//! 3.00/600; one leak needs 950 pages (4.74/950), two 1,260 (6.30/1,260);
-//! three are a pattern. A group of 600 pages or fewer is reviewed whole.
+//! sampled at random, 700 pages first, grown to 1,150 after a leak and
+//! 1,550 after two; three are a pattern. The group passes once the pages
+//! drawn reach the size for the leaks found. The sizes are set so that a
+//! group whose leak rate is 0.5% passes at most 5% of the time, the whole
+//! sequence counted (4.7%; the binomial sum is in the tests), and a higher
+//! rate less often. Each stage alone would bound the rate with fewer pages
+//! (Poisson: 3.00/600, 4.74/950, 6.30/1,260), but growing the sample after
+//! a leak gives a group three chances to pass: those sizes let 9.3% of
+//! groups leaking at 0.5% through. A group of 700 pages or fewer is
+//! reviewed whole.
 //! Samples are spread over a group's folders in proportion to their size,
 //! and drawn with Python's `random.sample` from a recorded seed, so anyone
 //! can draw the same ones.
@@ -17,34 +23,37 @@ use crate::pyrand::PyRandom;
 pub const LEAK_RATE: f64 = 0.005;
 
 /// The upper 95% bound on the expected number of leaks, after finding 0,
-/// 1 or 2 (Poisson).
+/// 1 or 2 (Poisson), each count taken alone: what the report shows.
 pub const UPPER_95: [f64; 3] = [2.9957, 4.7439, 6.2958];
 
-/// Pages reviewed at random after finding 0, 1 or 2 leaks.
-pub const SAMPLE: [usize; 3] = [600, 950, 1260];
+/// Pages reviewed at random after finding 0, 1 or 2 leaks: sized so that
+/// the whole sequence passes a group leaking at `LEAK_RATE` at most 5% of
+/// the time (`pass_probability`).
+pub const SAMPLE: [usize; 3] = [700, 1150, 1550];
 
 /// Confirmed leaks of one kind in a group that make a pattern.
 pub const PATTERN: usize = 3;
 
 /// Pages of a group of `n` to review at random, after `leaks` leaks found
-/// in its sample: all of them if the group has 600 or fewer, else 600, 950
-/// or 1,260. None once the leaks are a pattern.
+/// in its sample: all of them if the group has 700 or fewer, else 700,
+/// 1,150 or 1,550. None once the leaks are a pattern.
 pub fn sample_size(n: usize, leaks: usize) -> Option<usize> {
     let k = *SAMPLE.get(leaks)?;
     Some(if n <= SAMPLE[0] { n } else { k.min(n) })
 }
 
 /// The bound on the leak rate that `reviewed` random pages with `leaks`
-/// leaks give; None for a pattern.
+/// leaks give, that count taken alone (it doesn't allow for the sample
+/// having grown after a leak; `bounded` does); None for a pattern.
 pub fn bound(reviewed: usize, leaks: usize) -> Option<f64> {
     Some(UPPER_95.get(leaks)? / reviewed.max(1) as f64)
 }
 
 /// Whether reviewing `reviewed` of `n` pages at random, `leaks` of them
 /// leaking (each fixed), bounds the group's leak rate: every page was
-/// looked at, or the bound is below 0.5%.
+/// looked at, or the sample reached the size for the leaks found.
 pub fn bounded(n: usize, reviewed: usize, leaks: usize) -> bool {
-    leaks < PATTERN && (reviewed >= n || bound(reviewed, leaks).is_some_and(|b| b < LEAK_RATE))
+    leaks < PATTERN && (reviewed >= n || SAMPLE.get(leaks).is_some_and(|&k| reviewed >= k))
 }
 
 /// Pilot pages per group of the sizes given: 2% of each, at least 20 (or
@@ -105,6 +114,51 @@ pub fn spread<T: Clone>(items: &[(String, T)], k: usize, seed: u64) -> Vec<T> {
 mod tests {
     use super::*;
 
+    /// P(k leaks in n pages) for a leak rate `p` (binomial), in logs.
+    fn binomial(n: usize, k: usize, p: f64) -> f64 {
+        if k > n {
+            return 0.0;
+        }
+        let ln_choose: f64 = (0..k).map(|i| ((n - i) as f64).ln() - ((i + 1) as f64).ln()).sum();
+        (ln_choose + k as f64 * p.ln() + (n - k) as f64 * (1.0 - p).ln()).exp()
+    }
+
+    /// The probability that a group of `n` pages (sampled with replacement:
+    /// the binomial bound, which a finite group only tightens) leaking at
+    /// rate `p` passes, walking the sample as `run.rs` draws it: the size
+    /// for the leaks found so far (`sample_size`), more pages drawn while
+    /// it is larger than what was drawn, then `bounded`.
+    fn pass_probability(n: usize, p: f64, sizes: &dyn Fn(usize, usize) -> Option<usize>, ok: &dyn Fn(usize, usize, usize) -> bool) -> f64 {
+        fn walk(n: usize, p: f64, drawn: usize, leaks: usize, sizes: &dyn Fn(usize, usize) -> Option<usize>, ok: &dyn Fn(usize, usize, usize) -> bool) -> f64 {
+            match sizes(n, leaks).filter(|&k| k > drawn) {
+                None => if ok(n, drawn, leaks) { 1.0 } else { 0.0 },
+                Some(k) => (0..=PATTERN).map(|j| {
+                    // three leaks or more end the sample alike
+                    let pj = if j < PATTERN { binomial(k - drawn, j, p) } else { 1.0 - (0..PATTERN).map(|i| binomial(k - drawn, i, p)).sum::<f64>() };
+                    pj * walk(n, p, k, leaks + j, sizes, ok)
+                }).sum(),
+            }
+        }
+        walk(n, p, 0, 0, sizes, ok)
+    }
+
+    #[test]
+    fn a_group_leaking_at_half_a_percent_passes_at_most_5_percent_of_the_time() {
+        let pass = |p: f64| pass_probability(1_000_000, p, &sample_size, &bounded);
+        let at = pass(LEAK_RATE);
+        assert!(at <= 0.05, "{}", at);
+        assert!((at - 0.0469).abs() < 0.0005, "{}", at);
+        // a higher rate passes less often, a lower one more
+        assert!(pass(0.006) < at && pass(0.004) > at);
+        // the sizes before, each stage's own Poisson bound below 0.5%: the
+        // sequence let 9.3% of such groups through
+        let old = [600, 950, 1260];
+        let old_size = |n: usize, leaks: usize| old.get(leaks).map(|&k| if n <= old[0] { n } else { k.min(n) });
+        let old_ok = |n: usize, reviewed: usize, leaks: usize| leaks < PATTERN && (reviewed >= n || bound(reviewed, leaks).is_some_and(|b| b < LEAK_RATE));
+        let before = pass_probability(1_000_000, LEAK_RATE, &old_size, &old_ok);
+        assert!((before - 0.093).abs() < 0.0005, "{}", before);
+    }
+
     #[test]
     fn the_sample_sizes_bound_the_leak_rate_below_half_a_percent() {
         // the rule of three, and the Poisson bounds for one and two leaks
@@ -112,17 +166,19 @@ mod tests {
             assert!(bound(n, leaks).unwrap() < LEAK_RATE, "{} leaks in {}", leaks, n);
             assert_eq!(sample_size(50_000, leaks), Some(n));
         }
-        assert!(bound(599, 0).unwrap() > LEAK_RATE && bound(1259, 2).unwrap() > LEAK_RATE);
         assert!((bound(600, 0).unwrap() - 3.0 / 600.0).abs() < 1e-5);
         // three leaks are a pattern: no sample size bounds that
         assert_eq!(sample_size(50_000, 3), None);
         assert!(!bounded(50_000, 50_000, 3));
-        // a group of 600 pages or fewer is reviewed whole
-        assert_eq!(sample_size(600, 0), Some(600));
+        // a group of 700 pages or fewer is reviewed whole
+        assert_eq!(sample_size(700, 0), Some(700));
         assert_eq!(sample_size(450, 2), Some(450));
         assert!(bounded(450, 450, 2) && !bounded(450, 449, 0));
-        assert_eq!(sample_size(700, 2), Some(700));
-        assert!(bounded(6608, 600, 0) && !bounded(6608, 600, 1) && bounded(6608, 950, 1));
+        assert_eq!(sample_size(800, 2), Some(800));
+        // a stage's own bound below 0.5% is not enough: the size is
+        assert!(!bounded(6608, 600, 0) && bounded(6608, 700, 0));
+        assert!(!bounded(6608, 700, 1) && !bounded(6608, 950, 1) && bounded(6608, 1150, 1));
+        assert!(!bounded(6608, 1260, 2) && bounded(6608, 1550, 2));
     }
 
     #[test]
