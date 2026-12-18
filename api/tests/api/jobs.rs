@@ -46,7 +46,8 @@ async fn a_job_needs_a_controller_record_and_a_dpia() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_runs_to_its_outputs() {
     let t = TestServer::start(1, |_| {}).await;
-    t.fake("FORMS=3\nRELEASED=2\n");
+    // one of the inputs came out of a zip: rfpii keeps it in out/tmp
+    t.fake("FORMS=3\nRELEASED=2\nZIPPED=1\n");
     let (account, key) = t.account(0, true).await;
     let f = t.upload(&key, "1_34_A_007029014000102_F230450M00203609_20220810_132155.jpg").await;
     let r = t.create_job(&key, json!({"file_ids": [f], "policy": {"full_ids": true}, "metadata": {"batch": "Nyeri"}})).await;
@@ -115,6 +116,7 @@ async fn a_job_runs_to_its_outputs() {
     // the originals are deleted when the job ends, and what wasn't released
     let dir = t.dir.join("data/jobs").join(&account).join(&id);
     assert!(!dir.join("in").exists() && !dir.join("out/staging").exists() && !dir.join("out/review").exists() && dir.join("out/public/form1.pdf").exists());
+    assert!(!dir.join("out/tmp").exists(), "an original taken out of a zip is kept");
     assert!(!t.dir.join("data/files").join(&account).join(&f).exists());
     let file: Value = t.get(&key, &format!("/v1/files/{f}")).await.json().await.unwrap();
     assert_eq!(file["status"], "deleted");
@@ -397,5 +399,109 @@ async fn held_pages_go_to_the_cloud_only_on_opt_in() {
     let c: Value = serde_json::from_str(&t.fake_file("last-controller.json").unwrap()).unwrap();
     assert_eq!(c["processors"][1]["name"], "Ollama");
     assert!(c["processors"][1]["service"].as_str().unwrap().contains("held pages"));
+    t.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idempotency_key_older_than_a_day_starts_a_new_job() {
+    let t = TestServer::start(0, |_| {}).await;
+    let (_, key) = t.account(1, true).await;
+    let f = t.upload(&key, "a.jpg").await;
+    let send = || t.client.post(t.url("/v1/jobs")).bearer_auth(&key).header("idempotency-key", "k-1").json(&json!({"file_ids": [f]})).send();
+    let r = send().await.unwrap();
+    assert_eq!(r.status(), 202);
+    let first = r.json::<Value>().await.unwrap()["id"].clone();
+    // a day and an hour later, before the sweeper forgot the key
+    t.state.clock.advance(25 * 3600);
+    let r = send().await.unwrap();
+    assert_eq!((r.status().as_u16(), r.headers().contains_key("idempotent-replayed")), (202, false));
+    let second = r.json::<Value>().await.unwrap()["id"].clone();
+    assert_ne!(second, first);
+    // the key now names the new job
+    let r = send().await.unwrap();
+    assert_eq!(r.headers()["idempotent-replayed"], "true");
+    assert_eq!(r.json::<Value>().await.unwrap()["id"], second);
+    t.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_dropped_request_left_behind_is_swept() {
+    // the inventory takes longer than the request may: the request ends
+    // with 408 before the job is queued, and its folder is left
+    let t = TestServer::start(0, |c| c.request_timeout_secs = 1).await;
+    let (account, key) = t.account(0, true).await;
+    let f = t.upload(&key, "a.jpg").await;
+    t.fake("FORMS=1\nINV_DELAY=3\n");
+    assert_eq!(t.create_job(&key, json!({"file_ids": [f]})).await.status(), 408);
+    let jobs = t.dir.join("data/jobs").join(&account);
+    let left: Vec<_> = std::fs::read_dir(&jobs).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].join("in").exists());
+    // and an upload cut short
+    let upload = t.dir.join("data/tmp").join("upload_cut_short");
+    std::fs::write(&upload, b"half a form").unwrap();
+    // a job that was queued keeps its folder
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    t.fake("FORMS=1\n");
+    let queued = t.start_job(&key).await["id"].as_str().unwrap().to_string();
+
+    // nothing is swept while a request could still be using it
+    let s = rfpii_api::sweeper::sweep_once(&t.state).await.unwrap();
+    assert_eq!(s.left_behind, 0);
+    assert!(left[0].exists() && upload.exists());
+    // later, it goes, recorded as deleted
+    t.state.clock.advance(2 * 3600);
+    let s = rfpii_api::sweeper::sweep_once(&t.state).await.unwrap();
+    assert_eq!(s.left_behind, 2);
+    assert!(!left[0].exists() && !upload.exists() && jobs.join(&queued).exists());
+    let what = format!("jobs/{account}/{}", left[0].file_name().unwrap().to_str().unwrap());
+    let n: i64 = t.state.db.call(move |c| Ok(c.query_row("SELECT COUNT(*) FROM deletions WHERE what = ?1", [what], |r| r.get(0))?)).await.unwrap();
+    assert_eq!(n, 1);
+    t.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_canceled_as_it_went_back_to_the_queue_is_canceled() {
+    let t = TestServer::start(0, |_| {}).await;
+    let (_, key) = t.account(0, true).await;
+    let id = t.start_job(&key).await["id"].as_str().unwrap().to_string();
+    // a worker runs it; the client cancels it; the worker shuts down and
+    // puts it back in the queue before it saw the cancel
+    let (jid, now) = (id.clone(), t.state.clock.now());
+    let running = "UPDATE jobs SET status = 'running', lease_owner = 'w', lease_expires_at = ?2, attempts = 1 WHERE id = ?1";
+    t.state.db.call(move |c| Ok(c.execute(running, rusqlite::params![jid, now + 60])?)).await.unwrap();
+    assert_eq!(t.post(&key, &format!("/v1/jobs/{id}/cancel"), &json!({})).await.status(), 202);
+    let jid = id.clone();
+    let requeued = "UPDATE jobs SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL, attempts = 0 WHERE id = ?1";
+    t.state.db.call(move |c| Ok(c.execute(requeued, [jid])?)).await.unwrap();
+    // no worker would lease it; it is canceled, and its reservation let go
+    rfpii_api::worker::reap(&t.state).await.unwrap();
+    let j: Value = t.get(&key, &format!("/v1/jobs/{id}")).await.json().await.unwrap();
+    assert_eq!(j["status"], "canceled");
+    assert_eq!(t.account_now(&key).await["free_forms"]["left"], 5);
+    t.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_that_did_not_succeed_has_nothing_to_download_but_its_transfers_record() {
+    let t = TestServer::start(1, |_| {}).await;
+    // it released 2 forms, then failed: they count nothing, so they can't be read
+    t.fake("FORMS=2\nRELEASED=2\nEXIT=1\n");
+    let (account, key) = t.account(0, true).await;
+    let id = t.start_job(&key).await["id"].as_str().unwrap().to_string();
+    let j = t.wait_end(&key, &id).await;
+    assert_eq!((j["status"].as_str(), j["billing"]["counted"]["forms"].as_i64()), (Some("failed"), Some(0)));
+    let outs: Value = t.get(&key, &format!("/v1/jobs/{id}/outputs")).await.json().await.unwrap();
+    let paths: Vec<&str> = outs["data"].as_array().unwrap().iter().map(|o| o["path"].as_str().unwrap()).collect();
+    assert_eq!(paths, ["transfers.jsonl"]);
+    problem(t.get(&key, &format!("/v1/jobs/{id}/outputs/form1.pdf")).await, 404).await;
+    let r = t.get(&key, &format!("/v1/jobs/{id}/archive")).await;
+    let z = zip::ZipArchive::new(std::io::Cursor::new(r.bytes().await.unwrap().to_vec())).unwrap();
+    let names: Vec<String> = z.file_names().map(|n| n.unwrap().to_string()).collect();
+    assert!(!names.iter().any(|n| n.ends_with(".pdf")), "{names:?}");
+    assert!(!t.dir.join("data/jobs").join(&account).join(&id).join("out/public").exists());
+    let jid = id.clone();
+    let n: i64 = t.state.db.call(move |c| Ok(c.query_row("SELECT COUNT(*) FROM deletions WHERE job_id = ?1 AND what LIKE '%out/public'", [jid], |r| r.get(0))?)).await.unwrap();
+    assert_eq!(n, 1);
     t.stop().await;
 }

@@ -154,9 +154,10 @@ pub async fn purchases(State(s): State<AppState>, Extension(caller): Extension<C
 }
 
 /// `POST /v1/billing/stripe-webhook`: verified by its `Stripe-Signature`
-/// (400 if it doesn't verify), then acted on once.
+/// (400 if it doesn't verify), then acted on once. Without a webhook
+/// secret every event is refused (501), whatever it is signed with.
 pub async fn stripe_webhook(State(s): State<AppState>, headers: HeaderMap, body: Bytes) -> ApiResult<axum::Json<Value>> {
-    let Some(secret) = s.cfg.stripe_webhook_secret.clone() else {
+    let Some(secret) = s.cfg.stripe_webhook_secret.clone().filter(|k| !k.trim().is_empty()) else {
         return Err(ApiError::new(StatusCode::NOT_IMPLEMENTED, Some("billing-not-configured"), "Billing not configured", "this server has no Stripe webhook secret"));
     };
     let sig = headers.get("stripe-signature").and_then(|v| v.to_str().ok()).unwrap_or("");

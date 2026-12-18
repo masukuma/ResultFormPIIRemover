@@ -3,7 +3,13 @@
 # DIR --json`, `job JOB.yaml`, `verify PDF --manifest M ...` and `pages
 # --published P --inputs I --out O ...` as the real binary does, as
 # fake.conf (beside it) says:
-#   FORMS     forms the inventory counts (one photo each)
+#   FORMS     files the inventory counts (one form each, as KIND and
+#             PAGES make them)
+#   KIND      the files' kind (photo; pdf is a file of PAGES pages read
+#             whole unless per_page says otherwise)
+#   PAGES     pages in each file
+#   INV_DELAY seconds the inventory takes
+#   ZIPPED    1: the job keeps an original taken out of a zip in out/tmp
 #   RELEASED  forms the job releases (the rest are held)
 #   DELAY     seconds the job takes
 #   EXIT      the job's exit code ("-": 0 if all were released, else 2)
@@ -23,13 +29,18 @@ TOKENS_OUT=200
 NO_REPORT=0
 LIBRARY=0
 PAGES_FAIL=
+KIND=photo
+PAGES=1
+INV_DELAY=0
+ZIPPED=0
 [ -f "$DIR/fake.conf" ] && . "$DIR/fake.conf"
 
 inventory() {
-    printf '{"schema":"rfpii/inventory/1","totals":{"files":%d,"pages":%d,"duplicates":0,"broken":0,"repaired":0},"files":[' "$FORMS" "$FORMS"
+    sleep "$INV_DELAY"
+    printf '{"schema":"rfpii/inventory/1","totals":{"files":%d,"pages":%d,"duplicates":0,"broken":0,"repaired":0},"files":[' "$FORMS" "$((FORMS * PAGES))"
     for i in $(seq 1 "$FORMS"); do
         [ "$i" -gt 1 ] && printf ','
-        printf '{"path":"f%d.jpg","kind":"photo","pages":1,"sha256":"%064d","group":"photo"}' "$i" "$i"
+        printf '{"path":"f%d.jpg","kind":"%s","pages":%d,"sha256":"%064d","group":"photo"}' "$i" "$KIND" "$PAGES" "$i"
     done
     printf ']}\n'
 }
@@ -45,6 +56,10 @@ job() {
     echo "fake rfpii job: $job_file"
     sleep "$DELAY"
     mkdir -p "$out/public" "$out/staging" "$out/review"
+    if [ "$ZIPPED" = 1 ]; then
+        mkdir -p "$out/tmp"
+        printf '\xff\xd8\xff an original from a zip' > "$out/tmp/$(printf '%064d' 1).jpg"
+    fi
     echo '{"id":"t1","recipient":{"host":"ollama.com","region":"foreign"}}' > "$out/staging/transfers.jsonl"
     echo '{"document":"held.jpg","reason":"no template matched"}' > "$out/review/held.json"
     if [ "$RELEASED" -gt 0 ]; then

@@ -73,9 +73,12 @@ their credits once the payment is in.
    adds 16% to each; a webhook whose total differs from the quote credits
    nothing (the purchase is recorded as `mismatch`).
 2. Add a webhook endpoint at `https://<host>/v1/billing/stripe-webhook`
-   for `checkout.session.completed`, `checkout.session.async_payment_succeeded`
-   and `checkout.session.expired`; its signing secret is
-   `STRIPE_WEBHOOK_SECRET`.
+   for `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
+   `checkout.session.expired`, `charge.refunded`, `charge.dispute.created`
+   and `charge.dispute.closed` (a refund or dispute takes the purchase's
+   credits back; API.md, billing); its signing secret is
+   `STRIPE_WEBHOOK_SECRET`. The server refuses to start with
+   `STRIPE_SECRET_KEY` but no webhook secret.
 3. Set `STRIPE_SECRET_KEY`. Charges are in US dollars; check the card fee
    (`CARD_FEE_BASIS_POINTS`, `CARD_FEE_FIXED_CENTS`) against the account's
    pricing (PRICING.md).
@@ -133,11 +136,11 @@ Each setting is an environment variable and a flag of the same name
 | `LIBRARY_RATE_LIMIT_PER_SEC`, `LIBRARY_RATE_LIMIT_BURST` | `5`, `120` | the token bucket of each IP address on the library's pages, images and JSON |
 | `TRUST_FORWARDED_FOR` | `false` | take the client's address from the last `X-Forwarded-For` entry (behind a proxy only) |
 | `CORS_ALLOW_ORIGINS` | none (CORS off) | origins browsers may call the API from |
-| `ADMIN_TOKEN` | none (routes off) | the token of `/v1/admin/*` |
-| `METRICS_TOKEN` | none (open) | the token of `/metrics` |
+| `ADMIN_TOKEN` | none (routes off) | the token of `/v1/admin/*`; empty counts as none |
+| `METRICS_TOKEN` | none (open) | the token of `/metrics`; empty counts as none |
 | `STRIPE_SECRET_KEY` | none (no Checkout) | Stripe's secret key: Checkout Sessions for purchases |
 | `STRIPE_TAX_RATE_ID` | none (no Checkout) | the Stripe tax rate (`txr_…`, VAT 16% exclusive) put on each Checkout line |
-| `STRIPE_WEBHOOK_SECRET` | none | the signing secret of the Stripe webhook endpoint |
+| `STRIPE_WEBHOOK_SECRET` | none (webhook off) | the signing secret of the Stripe webhook endpoint; required with `STRIPE_SECRET_KEY`, and empty counts as none |
 | `STRIPE_API_BASE` | `https://api.stripe.com` | Stripe's API (a stub in tests) |
 | `STRIPE_SIGNATURE_TOLERANCE_SECS` | `300` | the oldest `Stripe-Signature` timestamp accepted |
 | `WEBHOOK_RETRY_SCHEDULE` | `5,30,120,600,3600,21600` | seconds before each webhook retry |

@@ -9,8 +9,12 @@ use std::time::Duration;
 
 /// The migrations, in order. A version, once released, never changes: a
 /// change to the schema is a new version.
-pub const MIGRATIONS: &[(i64, &str)] =
-    &[(1, include_str!("../migrations/0001_init.sql")), (2, include_str!("../migrations/0002_packages.sql")), (3, include_str!("../migrations/0003_library.sql"))];
+pub const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (2, include_str!("../migrations/0002_packages.sql")),
+    (3, include_str!("../migrations/0003_library.sql")),
+    (4, include_str!("../migrations/0004_refunds.sql")),
+];
 
 /// How long a statement waits for another connection's write lock.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -69,21 +73,16 @@ impl Db {
     }
 
     /// Apply the migrations not yet applied; the versions applied now.
+    /// Foreign keys are off while they run, as SQLite's way of changing a
+    /// constraint (rebuilding the table) needs, and checked before each
+    /// one commits.
     pub fn migrate(&self) -> Result<Vec<i64>> {
         self.with(|conn| {
             conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)")?;
-            let mut applied = Vec::new();
-            for (version, sql) in MIGRATIONS {
-                let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                let done: Option<i64> = tx.query_row("SELECT version FROM schema_migrations WHERE version = ?1", [version], |r| r.get(0)).optional()?;
-                if done.is_none() {
-                    tx.execute_batch(sql).with_context(|| format!("migration {version}"))?;
-                    tx.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?1, strftime('%s','now'))", [version])?;
-                    applied.push(*version);
-                }
-                tx.commit()?;
-            }
-            Ok(applied)
+            conn.execute_batch("PRAGMA foreign_keys=OFF")?;
+            let applied = apply_migrations(conn);
+            conn.execute_batch("PRAGMA foreign_keys=ON")?;
+            applied
         })
     }
 
@@ -91,6 +90,23 @@ impl Db {
     pub fn version(&self) -> Result<i64> {
         self.with(|conn| Ok(conn.query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| r.get(0))?))
     }
+}
+
+fn apply_migrations(conn: &mut Connection) -> Result<Vec<i64>> {
+    let mut applied = Vec::new();
+    for (version, sql) in MIGRATIONS {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let done: Option<i64> = tx.query_row("SELECT version FROM schema_migrations WHERE version = ?1", [version], |r| r.get(0)).optional()?;
+        if done.is_none() {
+            tx.execute_batch(sql).with_context(|| format!("migration {version}"))?;
+            let broken = tx.prepare("PRAGMA foreign_key_check")?.query_map([], |r| r.get::<_, String>(0))?.count();
+            anyhow::ensure!(broken == 0, "migration {version} leaves {broken} row(s) whose foreign key names nothing");
+            tx.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?1, strftime('%s','now'))", [version])?;
+            applied.push(*version);
+        }
+        tx.commit()?;
+    }
+    Ok(applied)
 }
 
 #[cfg(test)]
@@ -102,9 +118,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rfpii-api-db-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("x.sqlite3")).unwrap();
-        assert_eq!(db.migrate().unwrap(), vec![1, 2, 3]);
+        assert_eq!(db.migrate().unwrap(), vec![1, 2, 3, 4]);
         assert!(db.migrate().unwrap().is_empty());
-        assert_eq!(db.version().unwrap(), 3);
+        assert_eq!(db.version().unwrap(), 4);
+        // foreign keys are on again for the connections that follow
+        let fk: i64 = db.with(|c| Ok(c.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(fk, 1);
         let mode: String = db.with(|c| Ok(c.query_row("PRAGMA journal_mode", [], |r| r.get(0))?)).unwrap();
         assert_eq!(mode, "wal");
         let _ = std::fs::remove_dir_all(&dir);
@@ -135,7 +154,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(db.migrate().unwrap(), vec![2, 3]);
+        assert_eq!(db.migrate().unwrap(), vec![2, 3, 4]);
         let prices = crate::billing::Prices {
             free_forms: 5,
             rates: crate::quote::Rates { package_forms: 100, package_price_cents: 3500, vat_basis_points: 1600, card_fee_basis_points: 440, card_fee_fixed_cents: 30 },
@@ -166,6 +185,54 @@ mod tests {
             assert_eq!(j["billing"]["counted"], serde_json::json!({"forms": 2, "free_forms": 2, "credits": 0}));
             let j = crate::jobs::load_any(c, "job_r")?.unwrap();
             assert_eq!((j.reserved_free, j.reserved_credits, j.settled), (2, 0, false));
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn refunds_migrate_purchases_and_the_ledger_with_their_rows() {
+        let dir = std::env::temp_dir().join(format!("rfpii-api-db-v3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = Db::open(&dir.join("x.sqlite3")).unwrap();
+        // a database at version 3: a paid purchase, its lot, a job that drew from it
+        db.with(|c| {
+            c.execute_batch("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)")?;
+            for (v, sql) in &MIGRATIONS[..3] {
+                c.execute_batch(sql)?;
+                c.execute("INSERT INTO schema_migrations VALUES (?1, 0)", [v])?;
+            }
+            c.execute_batch(
+                "INSERT INTO accounts (id, name, created_at) VALUES ('acct_1', 'One', 0);
+                 INSERT INTO purchases (id, account_id, method, status, packages, forms, package_price_cents, net_cents, card_fee_cents, vat_rate_basis_points,
+                                        vat_net_cents, vat_card_fee_cents, vat_cents, total_cents, stripe_session_id, created_at, paid_at)
+                   VALUES ('pur_1', 'acct_1', 'stripe', 'paid', 1, 100, 3500, 3500, 220, 1600, 560, 35, 595, 4315, 'cs_1', 0, 1);
+                 INSERT INTO jobs (id, account_id, status, request_json, period, forms_requested, max_attempts, created_at)
+                   VALUES ('job_1', 'acct_1', 'succeeded', '{}', '2026-10', 3, 3, 0);
+                 INSERT INTO credit_ledger (account_id, at, forms, kind, purchase_id, actor) VALUES ('acct_1', 1, 100, 'purchase', 'pur_1', 'stripe');
+                 INSERT INTO credit_ledger (account_id, at, forms, kind, job_id, lot_id, actor) VALUES ('acct_1', 2, -3, 'job', 'job_1', 1, 'settlement');",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(db.migrate().unwrap(), vec![4]);
+        db.with(|c| {
+            let p = crate::purchases::load_any(c, "pur_1")?.unwrap();
+            assert_eq!((p.status.as_str(), p.quote.total_cents, p.stripe_session_id.as_deref(), p.refunded_cents, p.forms_taken_back), ("paid", 4315, Some("cs_1"), 0, 0));
+            assert_eq!(crate::billing::credits(c, "acct_1", 10)?.available, 97);
+            let rows: Vec<(i64, Option<i64>)> =
+                c.prepare("SELECT id, lot_id FROM credit_ledger ORDER BY id")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            assert_eq!(rows, vec![(1, None), (2, Some(1))]);
+            // the new statuses and entries are allowed, a refund names its purchase,
+            // ids go on after the old ones, and foreign keys hold
+            c.execute("UPDATE purchases SET status = 'refunded', refunded_cents = 4315 WHERE id = 'pur_1'", [])?;
+            c.execute("INSERT INTO credit_ledger (account_id, at, forms, kind, purchase_id, lot_id, actor) VALUES ('acct_1', 3, -97, 'refund', 'pur_1', 1, 'stripe')", [])?;
+            c.execute("INSERT INTO credit_ledger (account_id, at, forms, kind, purchase_id, actor) VALUES ('acct_1', 3, -3, 'refund', 'pur_1', 'stripe')", [])?;
+            assert_eq!(c.last_insert_rowid(), 4);
+            assert!(c.execute("INSERT INTO credit_ledger (account_id, at, forms, kind, purchase_id, actor) VALUES ('acct_1', 4, 100, 'purchase', 'pur_1', 'stripe')", []).is_err());
+            assert!(c.execute("INSERT INTO credit_ledger (account_id, at, forms, kind, lot_id, actor) VALUES ('acct_1', 4, 5, 'adjustment', 1, 'x')", []).is_err());
+            assert!(c.execute("INSERT INTO credit_ledger (account_id, at, forms, kind, job_id, actor) VALUES ('acct_1', 4, -1, 'job', 'job_nope', 'x')", []).is_err());
+            assert_eq!(crate::billing::credits(c, "acct_1", 10)?.owed, 3);
             Ok(())
         })
         .unwrap();
