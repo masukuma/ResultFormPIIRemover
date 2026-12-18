@@ -240,7 +240,9 @@ impl Models {
             _ => return Ok(None),
         };
         let (reply, sent) = self.call_sent(journal, "triage", "triage", c, &text, &images, triage_schema());
-        let data = format!("the held page with every mask the redactor placed, {} px on its long side: too small to read handwriting", super::view::TRIAGE_SIDE);
+        // a view is made only of a page at least one mask could be placed on
+        // (`view::held_view`)
+        let data = format!("the held page with every mask the redactor could place on it (a page none could be placed on is not sent), at most {} px on its long side: too small to read handwriting", super::view::TRIAGE_SIDE);
         self.transfer(c, "triage of a held page", data, document, page, &sent)?;
         let Some(reply) = reply else { return Ok(None) };
         let ok = |k: &str, of: &[&str]| reply[k].as_str().is_some_and(|x| of.contains(&x));

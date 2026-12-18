@@ -936,3 +936,42 @@ fn a_column_off_its_rules_is_placed_again_by_its_header() {
     assert!((a * 300.0 + b - 320.0).abs() <= 2.0 && (a * 500.0 + b - 528.0).abs() <= 2.0, "{} {}", a, b);
     assert!(check_column_edges(&page, &g, &cells, true).unwrap().is_empty());
 }
+
+#[test]
+fn across_a_stamp_a_signature_the_rows_strip_misses_fails_the_leak_check() {
+    // a signature row 80 px tall, a stamp over it: under Bands only the
+    // row's middle 40 px are hidden across the stamp
+    let (x, y, w, h) = (100, 200, 300, 80);
+    let cells = vec![Zone { group: "s".into(), row: 0, ..zone("s[0]", [x, y, w, h], "signature") }];
+    // a signature whose middle runs `mid` px below the row's top
+    let draw = |mid: i32| {
+        let mut img = gray(600, 500, 235);
+        for yy in [y, y + h] {
+            line(&mut img, (x - 60, yy), (x + w + 60, yy), colour(60.0), 2);
+        }
+        for xx in [x, x + w] {
+            line(&mut img, (xx, y - 40), (xx, y + h + 40), colour(60.0), 2);
+        }
+        let pts: Vec<(i32, i32)> = (0..60).map(|k| (180 + 2 * k, y + mid + (8.0 * (k as f64 / 2.0).sin()) as i32)).collect();
+        polyline(&mut img, &pts, colour(20.0), 2);
+        img
+    };
+    let check = |mid: i32, rule: StampRule| -> String {
+        let (img, ms) = (draw(mid), MaskSettings { stamps: rule, ..MaskSettings::default() });
+        let mut canvas = gray(600, 500, 255);
+        let rep = signature_column(&mut canvas, &img, &identity(), &cells, &ms, &none()).unwrap();
+        assert_eq!(modes(&rep), ["signature"], "{}", mid);
+        let mut bands = gray(600, 500, 255);
+        fill(&mut bands, &identity(), &stamp_band(&cells[0], rule)).unwrap();
+        let stamp = crate::stamps::Stamp::new(240.0, (y + h / 2) as f64, 70.0, 1.0, "ring");
+        let (_, keep, _, _) = crate::pipeline::protect_stamps(&to_bgr(&img), &mut canvas, &[stamp], (40.0, 200.0), None, &ms, Some(&bands)).unwrap();
+        verify_signatures(&img, &apply(&canvas, &img), &identity(), &cells, &ms, Some(&keep), &none()).unwrap()
+    };
+    // in the row's middle: the strip runs through it, its top and bottom
+    // stay on the stamp
+    assert_eq!(check(h / 2, StampRule::Bands), "");
+    // high in the row: the strip runs under it, and it would go out whole
+    assert!(check(14, StampRule::Bands).contains("not masked through the middle"), "{}", check(14, StampRule::Bands));
+    // with stamps kept (`--keep-stamps`), writing on one is left visible
+    assert_eq!(check(14, StampRule::Protected), "");
+}

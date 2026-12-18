@@ -35,6 +35,7 @@ pub fn figures(job: &Job) -> Value {
         json!({
             "id": g.id, "kind": g.kind, "per_page": g.per_page, "documents": g.units.len(),
             "published": units.len(), "held": held.iter().filter(|(u, _)| u.group == g.id).count(), "released": st.released,
+            "withdrawn": st.withdrawn,
             "verified": checks.iter().filter(|c| c.verified == Some(true)).count(),
             "verify_failed": checks.iter().filter(|c| c.verified == Some(false)).count(),
             "reruns": checks.iter().filter(|c| c.rerun.is_some()).count(),
@@ -93,7 +94,7 @@ pub fn markdown(f: &Value) -> String {
     }
     let flags: Vec<&str> = f["policy"]["flags"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     s += &format!("\nFlags: {}\n", if flags.is_empty() { "none (the defaults)".to_string() } else { format!("`{}`", flags.join(" ")) });
-    s += &notes("Unclear points, settled by the reading that hides more:", &f["policy"]["raised"]);
+    s += &notes("Unclear points, settled by the reading that hides more, and the job file's choices set against the compiled ones:", &f["policy"]["raised"]);
     s += &notes("Instructions below the redactor's floor, not followed (the forms are masked as usual):", &f["policy"]["refused"]);
     s += &notes("Instructions asking more than the redactor can do (nothing from the job is released):", &f["policy"]["unsupported"]);
     let p = &f["plan"];
@@ -117,6 +118,10 @@ pub fn markdown(f: &Value) -> String {
     for g in f["groups"].as_array().into_iter().flatten() {
         let failed: Vec<String> = g["gate"].as_array().into_iter().flatten().filter(|c| c["ok"] == false).map(|c| format!("  - {}: {}\n", c["condition"].as_str().unwrap_or(""), c["why"].as_str().unwrap_or(""))).collect();
         s += &if failed.is_empty() && n(&g["released"]) > 0 { format!("- {}: released\n", g["id"].as_str().unwrap_or("")) } else if failed.is_empty() { format!("- {}: nothing to release\n", g["id"].as_str().unwrap_or("")) } else { format!("- {}: held in staging\n{}", g["id"].as_str().unwrap_or(""), failed.concat()) };
+        let down: Vec<String> = g["withdrawn"].as_array().into_iter().flatten().map(|w| format!("  - {}: {}\n", w["document"].as_str().unwrap_or(""), w["why"].as_str().unwrap_or(""))).collect();
+        if !down.is_empty() {
+            s += &format!("  - taken down from `public/` to `public-withdrawn/`, released by an earlier run and not by this one ({}); where one was taken down for a leak, record the incident:\n{}", down.len(), down.iter().map(|d| format!("  {}", d)).collect::<String>());
+        }
     }
     if let Some(r) = f["batch_root"].as_str() {
         s += &format!("\nBatch root of what was released: `{}` (in `public/batches/`). Announce it when the batch is published.\n", r);

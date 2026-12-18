@@ -156,7 +156,9 @@ pub fn band(z: &Zone) -> [[f64; 2]; 4] {
 /// as tall a share of the row as a signature's band is of its ink
 /// (`SIG_BAND_H`, at least `SIG_BAND_MIN`): under a stamp the signature's
 /// ink can't be told from the stamp's, so its row stands in for it, and
-/// the rest of the stamp stays visible. A number's whole line is hidden,
+/// the rest of the stamp stays visible. A signature whose own middle the
+/// strip misses (written high or low in its row) is not hidden by it, and
+/// `verify_signatures` holds its page. A number's whole line is hidden,
 /// every character of it; and so is everything under the older rule
 /// (`Masked`), as its manifests recorded.
 pub fn stamp_band(z: &Zone, rule: StampRule) -> [[f64; 2]; 4] {
@@ -1738,6 +1740,11 @@ pub fn signature_column(img: &mut Mat, gray: &Mat, f: &Mapper, cells: &[Zone], s
 
 /// Coverage check: the ink in each signature's middle band, found again on
 /// the original, must be at least 90% under black in the redacted image.
+/// On a stamp (`keep`) the stamp is kept, so that ink is not checked there;
+/// but across a stamp under `StampRule::Bands` only the row's middle strip
+/// is hidden (`stamp_band`), and the line through the signature's own
+/// middle must lie under it, at least 90% of its ink: a signature written
+/// above or below the strip would otherwise go out whole.
 pub fn verify_signatures(gray: &Mat, out: &Mat, f: &Mapper, cells: &[Zone], s: &MaskSettings, keep: Option<&Mat>, o: &SigOptions) -> Result<String> {
     let (blobs, origin, _, cells2, _) = find_signatures(gray, f, cells, s, SIG_BELOW, o)?;
     let _ = origin;
@@ -1768,6 +1775,15 @@ pub fn verify_signatures(gray: &Mat, out: &Mat, f: &Mapper, cells: &[Zone], s: &
                     }
                     sel.push((xx, yy, kept));
                 }
+            }
+        }
+        if kept_n > 0 && s.stamps == StampRule::Bands {
+            // within 2 px of each band box's middle
+            let line: Vec<&(i64, i64, bool)> = sel.iter().filter(|p| b.band.iter().any(|&(bx0, by0, bx1, by1)| p.0 >= bx0 && p.0 < bx1 && (2 * p.1 - by0 - by1).abs() <= 4)).collect();
+            let dark = line.iter().filter(|p| ostrip.at(p.0 as usize, p.1 as usize) <= 8).count();
+            if (dark as f64) < 0.9 * line.len() as f64 {
+                bad += 1;
+                continue;
             }
         }
         if kstrip.is_some() && kept_n as f64 > 0.5 * sel.len() as f64 {

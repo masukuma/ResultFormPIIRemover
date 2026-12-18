@@ -69,6 +69,9 @@ pub struct GroupState {
     pub patterns: Vec<Value>,
     pub released: usize,
     pub gate: Vec<(String, bool, String)>,
+    /// what an earlier run released and this one didn't, taken down from
+    /// `public/` (document, why, where it went)
+    pub withdrawn: Vec<Value>,
 }
 
 /// A held page and what triage made of it.
@@ -427,10 +430,10 @@ impl Job {
     }
 
     /// The random sample of a group's pages below the risk threshold
-    /// (HARNESS.md §8): 600 pages (or all of 600 or fewer), grown to 950
-    /// after a leak and 1,260 after two, the new pages drawn from those not
-    /// yet drawn; three leaks stop it (a pattern). Pages reviewed and
-    /// leaks found among them.
+    /// (HARNESS.md §8): `sample::SAMPLE` pages (700, or all of 700 or
+    /// fewer), grown to 1,150 after a leak and 1,550 after two, the new
+    /// pages drawn from those not yet drawn; three leaks stop it (a
+    /// pattern). Pages reviewed and leaks found among them.
     fn sample(&mut self, gid: &str, rest: &[(String, Unit)]) -> Result<(usize, usize)> {
         if !self.models.as_ref().is_some_and(|m| m.has_vision()) {
             self.review("qa", &rest.iter().map(|(_, u)| u.clone()).collect::<Vec<_>>(), "sample", false)?;
@@ -491,7 +494,9 @@ impl Job {
     }
 
     /// The policy (HARNESS.md §3): compiled by the orchestrator from the
-    /// instructions if there are both; else the job file's, or the
+    /// instructions if there are both, under the job file's policy (what
+    /// the operator wrote there wins; the compiled policy fills the rest,
+    /// and may hide more, never less); else the job file's, or the
     /// defaults. A reply that isn't a policy can't show the instructions
     /// met. Whatever compiled it, instructions to hide names or results are
     /// caught. With what compiled it.
@@ -499,7 +504,7 @@ impl Job {
         match models.filter(|m| m.has_orchestrator() && !spec.instructions.trim().is_empty()) {
             Some(m) => {
                 let mut p = match m.compile(&spec.instructions, journal) {
-                    Some(p) => p,
+                    Some(p) => Policy::with_job_file(p, spec.policy.as_ref())?,
                     None => {
                         let mut p = Policy::without_model("", spec.policy.as_ref())?;
                         p.unsupported.push(Note { instruction: "the instructions as a whole".into(), settled: "the orchestrator's reply could not be read as a policy, so it can't be shown they were met".into() });
@@ -507,7 +512,7 @@ impl Job {
                     }
                 };
                 p.backstop(&spec.instructions);
-                Ok((p, "the orchestrator model, from the instructions"))
+                Ok((p, if spec.policy.is_some() { "the orchestrator model, from the instructions, under the job file's policy" } else { "the orchestrator model, from the instructions" }))
             }
             None => Ok((Policy::without_model(&spec.instructions, spec.policy.as_ref())?, if spec.policy.is_some() { "the job file's policy" } else { "the defaults" })),
         }

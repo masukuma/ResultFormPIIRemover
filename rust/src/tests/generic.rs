@@ -207,14 +207,19 @@ fn readings_agree_across_any_two_passes() {
 
 /// A comments area: a scribble signed before a date, a piece of it written
 /// apart above, and "08" handwritten on the same line that OCR missed.
+/// The points of `comments_area`'s scribble.
+fn scribble() -> Vec<(i32, i32)> {
+    let (x0, yc) = (200.0, 150.0);
+    (0..=400)
+        .map(|k| k as f64 * 10.0 * std::f64::consts::PI / 400.0)
+        .map(|t| ((x0 + 4.0 * t - 10.0 * t.sin()) as i32, (yc + 13.0 * t.cos() - t) as i32))
+        .collect()
+}
+
 fn comments_area() -> Layout {
     let (w, h) = (900, 260);
     let mut g = gray(h, w, 255);
-    let (x0, yc) = (200.0, 150.0);
-    let pts: Vec<(i32, i32)> = (0..=400)
-        .map(|k| k as f64 * 10.0 * std::f64::consts::PI / 400.0)
-        .map(|t| ((x0 + 4.0 * t - 10.0 * t.sin()) as i32, (yc + 13.0 * t.cos() - t) as i32))
-        .collect();
+    let pts = scribble();
     crate::testutil::polyline(&mut g, &pts, colour(0.0), 3);
     let top = pts.iter().filter(|p| p.0 >= 280).map(|p| p.1).min().unwrap();
     imgproc::ellipse(&mut g, Point::new(300, top - 13), opencv::core::Size::new(20, 7), 0.0, 0.0, 360.0, colour(0.0), 2, imgproc::LINE_8, 0).unwrap();
@@ -524,6 +529,37 @@ fn a_word_read_on_an_officers_signature_line_was_written() {
     let px = |x: i32, y: i32| *mask.at_2d::<u8>(y, x).unwrap();
     assert_eq!(px(560, 214), 0, "the signature is no print");
     assert_eq!((px(300, 224), px(120, 461), px(900, 222)), (255, 255, 255));
+}
+
+/// The signature zones' rects.
+fn signature_rects(l: &Layout) -> Vec<[f64; 4]> {
+    l.fields.iter().filter(|f| f.kind == "signature").flat_map(|f| f.zones.iter().map(|z| z.rect)).collect()
+}
+
+#[test]
+fn a_signatures_mask_is_not_cut_back_off_words_its_writing_runs_into() {
+    // OCR reads the scribble's last strokes as a word in capitals, its box
+    // an eighth of the scribble's (fair confidence, not a name): cut back
+    // off it, the strokes from there on stayed in view, and the leak check
+    // passes these masks by
+    let word = |x0: f32, x1: f32| OLine::new([[x0, 120.0], [x1, 120.0], [x1, 145.0], [x0, 145.0]], "AND".into(), 0.65, vec![1.0 / 6.0, 0.5, 5.0 / 6.0], vec![0.65; 3]);
+    let inside = |r: &[f64; 4], (x, y): (i32, i32)| r[0] <= x as f64 && x as f64 <= r[0] + r[2] && r[1] <= y as f64 && y as f64 <= r[1] + r[3];
+    let mut l = comments_area();
+    l.lines.push(word(290.0, 345.0));
+    free_signatures(&mut l, 0.0, &[0, 1], false).unwrap();
+    let rects = signature_rects(&l);
+    let seen: Vec<(i32, i32)> = scribble().into_iter().filter(|&p| !rects.iter().any(|r| inside(r, p))).collect();
+    assert!(seen.is_empty(), "the scribble left in view at {:?}; masks {:?}; {:?}", &seen[..seen.len().min(5)], rects, l.notes);
+    assert!(l.notes.iter().any(|n| n.contains("not cut back")), "{:?}", l.notes);
+    // a word beside it that no stroke reaches is still cut out of its mask
+    let mut l = comments_area();
+    l.lines.push(word(336.0, 391.0));
+    free_signatures(&mut l, 0.0, &[0, 1], false).unwrap();
+    let rects = signature_rects(&l);
+    let whole = rects.iter().find(|r| r[0] < 210.0).expect("the scribble's mask");
+    assert!(whole[0] + whole[2] <= 336.0, "{:?} {:?}", rects, l.notes);
+    assert!(scribble().into_iter().all(|p| inside(whole, p)), "{:?}", whole);
+    assert!(l.notes.iter().any(|n| n.starts_with("collateral text")), "{:?}", l.notes);
 }
 
 #[test]

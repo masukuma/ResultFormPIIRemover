@@ -85,8 +85,9 @@ Return one item per problem with its label (id_number, phone_number or signature
 [x1, y1, x2, y2] in pixels of this image. Return an empty list if nothing breaks the rules.";
 
 /// `FIND_PROMPT` with the rules in force: writing inside a stamp follows
-/// them like any other (`--mask-stamps`); IDs or phone numbers are hidden
-/// whole (`--full-ids`, `--full-phones`).
+/// them like any other (by default, and with `--mask-stamps`; not with
+/// `--keep-stamps`); IDs or phone numbers are hidden whole (`--full-ids`,
+/// `--full-phones`).
 pub fn find_prompt(ms: &MaskSettings) -> String {
     let mut p = FIND_PROMPT.to_string();
     if ms.masks_stamps() {
