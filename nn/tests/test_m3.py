@@ -156,6 +156,47 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual((a["printing"], a["turn"], a["kind"]), (models.PRINTINGS[2], 180, "form"))
 
 
+@unittest.skipUnless(HAVE_TORCH, "torch")
+class CheckpointTest(unittest.TestCase):
+    def test_a_training_stopped_and_resumed_ends_with_the_same_weights(self):
+        import torch
+        from rfpii_nn import train
+
+        def run(d, stop=None):
+            torch.manual_seed(0)
+            rng = np.random.default_rng(0)
+            model = torch.nn.Linear(4, 2)
+            opt = torch.optim.AdamW(model.parameters(), lr=0.01)
+            sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: 1.0 / (1 + s))
+            ck = train.Checkpoint(torch, os.path.join(d, "m.ckpt"), {"seed": 0}, "data", minutes=0)
+            start, losses, _ = ck.load(model, opt, sched, rng)
+            for step in range(start, 6):
+                if step == stop:
+                    return None  # "the container restarted"
+                x = torch.from_numpy(rng.normal(size=(8, 4)).astype(np.float32)) + torch.randn(8, 4)
+                loss = model(x).pow(2).mean()
+                opt.zero_grad()
+                loss.backward()
+                opt.step()
+                sched.step()
+                losses.append(float(loss))
+                ck.save(step + 1, model, opt, sched, rng, losses, 0.0)
+            ck.done()
+            return model.weight.detach().clone(), losses
+
+        with TempDir() as d1, TempDir() as d2:
+            whole = run(d1)
+            self.assertIsNone(run(d2, stop=3))
+            again = run(d2)
+            self.assertTrue(torch.equal(whole[0], again[0]))
+            self.assertEqual(whole[1], again[1])
+            self.assertFalse(os.path.exists(os.path.join(d2, "m.ckpt")))
+            # a checkpoint of another recipe is not used
+            run(d2, stop=2)
+            ck = train.Checkpoint(torch, os.path.join(d2, "m.ckpt"), {"seed": 1}, "data", minutes=0)
+            self.assertEqual(ck.load(torch.nn.Linear(4, 2), None, None, None)[0], 0)
+
+
 @unittest.skipUnless(HAVE_ONNX, "torch, onnx, onnxruntime")
 class ExportTest(unittest.TestCase):
     def test_onnx_gives_the_same_answers(self):

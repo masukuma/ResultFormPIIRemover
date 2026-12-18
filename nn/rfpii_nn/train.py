@@ -77,6 +77,56 @@ def write_private(path, text):
         f.write(text)
 
 
+class Checkpoint:
+    """Training survives a restart. Every `minutes` the model, the
+    optimiser, the schedule, the step, both random generators, the losses
+    and the time spent are saved to RUN/NAME.ckpt (written whole, then
+    renamed into place); a run started again with the same recipe and data
+    list goes on from the step saved, so it ends where one never stopped
+    would. A checkpoint of another recipe or data list is ignored."""
+
+    def __init__(self, torch, path, recipe, data_sha, minutes=10.0):
+        self.torch, self.path, self.minutes = torch, path, minutes
+        self.key = hashlib.sha256((json.dumps(recipe, sort_keys=True) + data_sha).encode()).hexdigest()
+        self.last = time.time()
+
+    def load(self, model, opt, sched, rng):
+        """(step to start from, losses so far, seconds spent so far)."""
+        if not os.path.exists(self.path):
+            return 0, [], 0.0
+        ck = self.torch.load(self.path, map_location="cpu", weights_only=False)
+        if ck.get("key") != self.key:
+            print(json.dumps({"checkpoint": "ignored: another recipe or data list"}), flush=True)
+            return 0, [], 0.0
+        model.load_state_dict(ck["model"])
+        opt.load_state_dict(ck["opt"])
+        sched.load_state_dict(ck["sched"])
+        rng.bit_generator.state = ck["rng"]
+        self.torch.set_rng_state(ck["torch_rng"])
+        print(json.dumps({"checkpoint": "resumed", "step": ck["step"]}), flush=True)
+        return ck["step"], ck["losses"], ck["seconds"]
+
+    def save(self, step, model, opt, sched, rng, losses, seconds, force=False):
+        if not force and time.time() - self.last < self.minutes * 60:
+            return
+        tmp = self.path + ".tmp"
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            self.torch.save({"key": self.key, "step": step, "model": model.state_dict(), "opt": opt.state_dict(),
+                             "sched": sched.state_dict(), "rng": rng.bit_generator.state, "torch_rng": self.torch.get_rng_state(),
+                             "losses": losses, "seconds": seconds}, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.path)
+        self.last = time.time()
+
+    def done(self):
+        if os.path.exists(self.path):
+            os.remove(self.path)
+
+
 def load_pages(caches, exclusion, splits, need):
     """Cache lines of `splits` that the gold set doesn't exclude, with labels
     for `need` ("m1" or "m2"), each with its cache folder."""
@@ -193,10 +243,11 @@ def train_m1(a):
     warm = recipe.get("warmup", 100)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / warm) * 0.5 * (1 + math.cos(math.pi * min(s, steps) / steps)))
     ce = torch.nn.CrossEntropyLoss(ignore_index=-1)
-    losses = []
+    ckpt = Checkpoint(torch, os.path.join(a.out, "m1.ckpt"), recipe, dl_sha, recipe.get("checkpoint_minutes", 10))
+    start, losses, before = ckpt.load(model, opt, sched, rng)
     t1 = time.time()
     model.train()
-    for step in range(steps):
+    for step in range(start, steps):
         idx = rng.integers(0, len(train), recipe["batch"])
         x, y = m1_batch(s_train, train, idx, rng, True)
         x, y = torch.from_numpy(x), torch.from_numpy(y)
@@ -209,8 +260,9 @@ def train_m1(a):
         losses.append(float(loss))
         if step % 50 == 0 or step == steps - 1:
             print(json.dumps({"m1_step": step, "of": steps, "loss": round(float(np.mean(losses[-50:])), 4),
-                              "lr": round(sched.get_last_lr()[0], 6), "minutes": round((time.time() - t1) / 60, 1)}), flush=True)
-    train_s = time.time() - t1
+                              "lr": round(sched.get_last_lr()[0], 6), "minutes": round((before + time.time() - t1) / 60, 1)}), flush=True)
+        ckpt.save(step + 1, model, opt, sched, rng, losses, before + time.time() - t1)
+    train_s = before + time.time() - t1
     model.eval()
     val_scores = m1_evaluate(model, s_val, val, torch)
     torch.save({"state": model.state_dict(), "recipe": recipe}, os.path.join(a.out, "m1.pt"))
@@ -221,8 +273,9 @@ def train_m1(a):
                     "excluded_by_gold": "reference set and synthetic gold seeds (gold.Exclusion)"},
            "steps": steps, "seconds_loading": round(load_s, 1), "seconds_training": round(train_s, 1),
            "loss_first_50": round(float(np.mean(losses[:50])), 4), "loss_last_50": round(float(np.mean(losses[-50:])), 4),
-           "val": val_scores}
+           "resumed_from_step": start or None, "val": val_scores}
     merge_run(a.out, "m1", run)
+    ckpt.done()
     print(json.dumps({"m1_val": val_scores}))
 
 
@@ -375,11 +428,12 @@ def train_m2(a):
     warm = recipe.get("warmup", 200)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / warm) * 0.5 * (1 + math.cos(math.pi * min(s, steps) / steps)))
     budget = recipe.get("minutes")
-    losses = []
+    ckpt = Checkpoint(torch, os.path.join(a.out, "m2.ckpt"), recipe, dl_sha, recipe.get("checkpoint_minutes", 10))
+    start, losses, before = ckpt.load(model, opt, sched, rng)
     t1 = time.time()
     model.train()
-    done = 0
-    for step in range(steps):
+    done = start
+    for step in range(start, steps):
         idx = rng.integers(0, len(train), recipe["batch"])
         x, hm, ign, reg, wt, kn = (torch.from_numpy(v) for v in m2_batch(st_train, train, idx, rng, True, canvas))
         out_hm, out_box = model(x)
@@ -397,11 +451,12 @@ def train_m2(a):
         if step % 25 == 0 or step == steps - 1:
             l = np.mean(losses[-25:], axis=0)
             print(json.dumps({"m2_step": step, "of": steps, "heatmap": round(float(l[0]), 4), "box": round(float(l[1]), 4),
-                              "lr": round(sched.get_last_lr()[0], 6), "minutes": round((time.time() - t1) / 60, 1)}), flush=True)
-        if budget and (time.time() - t1) / 60 > budget:
+                              "lr": round(sched.get_last_lr()[0], 6), "minutes": round((before + time.time() - t1) / 60, 1)}), flush=True)
+        ckpt.save(done, model, opt, sched, rng, losses, before + time.time() - t1)
+        if budget and (before + time.time() - t1) / 60 > budget:
             print(json.dumps({"m2_stopped_at": step, "minutes": budget}), flush=True)
             break
-    train_s = time.time() - t1
+    train_s = before + time.time() - t1
     model.eval()
     preds = m2_predict_lines(model, st_val, val, torch, side)
     thresholds, val_scores = m2_choose_thresholds(preds, val, recipe.get("iou", 0.3))
@@ -414,8 +469,9 @@ def train_m2(a):
            "steps_planned": steps, "steps": done, "seconds_loading": round(load_s, 1), "seconds_training": round(train_s, 1),
            "loss_first_25": [round(float(v), 4) for v in np.mean(losses[:25], axis=0)],
            "loss_last_25": [round(float(v), 4) for v in np.mean(losses[-25:], axis=0)],
-           "thresholds": thresholds, "val": val_scores}
+           "resumed_from_step": start or None, "thresholds": thresholds, "val": val_scores}
     merge_run(a.out, "m2", run)
+    ckpt.done()
     print(json.dumps({"m2_val": val_scores, "thresholds": thresholds}))
 
 
