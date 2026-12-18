@@ -526,6 +526,7 @@ $R rfpii_nn.resume --run $W/run-a --sources $W/src-a --done $W/sample-a.done.jso
 $B redact $W/src-a --templates templates --out $W/run-a/public --review $W/run-a/review --no-pdf-signature --resume
 $R rfpii_nn.resume --run $W/run-a --expected 3000
 $B dataset build $W/run-a/public --originals $W/src-a --review $W/run-a/review --out $W/teacher-a
+#    and the same over sample B (extracted to $W/src-b), for the shadow: $W/run-b, $W/teacher-b
 
 # 3. the gold set: the reference set from the teacher's pages, the synthetic gold set
 $R rfpii_nn.gold plan --gold $W/gold --reference $W/teacher-a
@@ -559,7 +560,16 @@ $R rfpii_nn.score --gold $W/gold --models $W/s0 --student-synthetic $W/shadow-go
 
 # 9. look at the flagged disagreements, read-only
 python3 -I nn/run.py rfpii_nn.view --dataset $W/teacher-a --report $W/report/disagreements.jsonl
+
+# 10. register the models (stage A), and check later that a run's ONNX files are the registered ones
+$R rfpii_nn.registry add --run $W/s0 --version S_0 --stage A --round 0 --where "HOST:$W/s0"
+$R rfpii_nn.registry check --run $W/s0
 ```
+
+Step 2 takes hours (the teacher reads about half a page a second on four
+cores: 7,000 pages, about 4 hours), step 5 an hour and a half, the rest
+minutes. Once a sample's teacher dataset is built and checked, its
+extracted PDFs can go; the zips stay.
 
 ### Restarts
 
