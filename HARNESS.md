@@ -42,7 +42,7 @@ inputs:                       # files, folders, zips; fetched by code, never by 
 instructions: |               # free text from the requester
   Hide ID numbers completely. Officers stamp over their details:
   hide what is under the stamps too. Keep the phone prefixes.
-policy: {ids: whole}          # optional: the policy (§3), used when no model compiles the instructions
+policy: {ids: whole}          # optional: the policy (§3); a compiled one fills what it leaves unset, or hides more (§13)
 outputs: /jobs/2013-34        # staging/, public/, review/, quarantine/, report.*
 sign_key: /keys/signing_key.pem   # encrypted: its passphrase in $RFPII_SIGN_PASSWORD
 controller: /keys/controller.json # who publishes, on what legal basis (required)
@@ -483,17 +483,20 @@ Code checks each write tool's preconditions:
 **Sampling.** Pages above the risk threshold are all reviewed. Below it,
 a random sample from each group bounds the leak rate that could remain,
 at **0.5%**:
-- **The sample size.** Finding no leak in 600 random pages bounds the rate
-  below 0.5% at 95% confidence (the rule of three, 3/600).
-- **Small groups.** A group of 600 pages or fewer is reviewed whole.
-- **A leak found in the sample** is fixed (§4.6), but it counts. The
-  sample grows to 950 pages with one leak, and 1,260 with two (the Poisson
-  95% bounds, 4.74 and 6.30, over 0.5%). Three are a pattern (§4.6).
+- **The sample size.** 700 random pages with no leak in them, 1,150 with
+  one and 1,550 with two. The sizes are set for the whole sequence: a group
+  leaking at 0.5% passes it at most 5% of the time (4.69%). Each count's
+  Poisson bound taken alone (600, 950 and 1,260 pages: 3.00, 4.74 and 6.30
+  over 0.5%) would pass such a group 9.3% of the time, because the sample
+  grows after a leak.
+- **Small groups.** A group of 700 pages or fewer is reviewed whole.
+- **A leak found in the sample** is fixed (§4.6), but it counts: the sample
+  grows to the next size. Three are a pattern (§4.6).
 - **Spread.** The sample is spread over a group's folders in proportion to
   their size, so no county or scanner is missed.
 
-The 2013 set, as fronts and backs, needs 1,200 of its 6,608 published
-pages. 50,000 Forms 34A in one or two groups need 600 to 1,200, plus the
+The 2013 set, as fronts and backs, needs 1,400 of its 6,608 published
+pages. 50,000 Forms 34A in one or two groups need 700 to 1,400, plus the
 risky pages.
 
 ## 9. The release gate
@@ -516,7 +519,11 @@ A group is released only if all of these hold, checked by code:
 9. The controller record (`controller.json`) loads, with its legal basis,
    purpose and the operator's role.
 
-A failed condition holds the group; the report names it.
+A failed condition holds the group; the report names it. What an earlier
+run released and this one doesn't (its group held, or the form held or
+quarantined now) is taken down from `public/` to `public-withdrawn/`,
+with why, journalled and listed in the report: `public/` holds only what
+the latest run released.
 
 ## 10. Journal and report
 
@@ -611,6 +618,12 @@ How some of it works:
   hide names or results are also found by plain matching, sentence by
   sentence, and made unsupported (§3): a model that misses one can't get a
   job released against it.
+- **The job file's policy wins.** With both, each field the job file's
+  `policy` sets is run as set; the compiled policy fills the fields it
+  leaves unset, and replaces one it sets only to hide more (ids or phones
+  whole, a larger `hide`, stamps in bands, uncertain tables not widened,
+  every page reviewed). Each compiled choice that differs is listed in the
+  report, with which was taken.
 - **Without a policy.** With no orchestrator, the job file's `policy` is
   the compiled policy; with neither, the defaults, and instructions nothing
   compiled can't be shown to be met, so nothing is released.
@@ -661,8 +674,8 @@ Not built, and why:
 Decided:
 - **No one approves a job's settings.** The policy runs as compiled, and
   unclear points are settled by the rules of §3.
-- **The leak-rate bound is 0.5%:** 600 random pages per group with no
-  leak (§8).
+- **The leak-rate bound is 0.5%:** 700 random pages per group with no
+  leak, more after a leak (§8).
 - **Held pages go to a vision model on Ollama Cloud** (§4.7): a triage view
   for every held page, and full resolution to locate fields where that
   could get a page published.
