@@ -77,12 +77,24 @@ pub fn notice_text(controller: Option<&str>, source_sha: &str, out_name: &str) -
 }
 
 impl Config {
-    /// The settings a manifest records, and `redact --resume` compares.
+    /// The settings a manifest records, which `redact --resume` compares
+    /// with the rest of `same_run`.
     pub fn settings(&self) -> Value {
         json!({"hide": self.mask.hide, "phone_tail": self.mask.phone_tail, "mask_stamps": self.mask.masks_stamps(), "stamps": self.mask.stamps.name(),
                "full_ids": self.mask.full_ids, "full_phones": self.mask.full_phones,
                "strict_structure": self.strict_structure, "generic": self.generic,
                "align": self.align.to_json()})
+    }
+
+    /// The review a run makes before it publishes (`--vlm-audit` with its
+    /// models and threshold, `--vlm-rescue`, its rounds) and the model that
+    /// turns photos upright (`--orient`): a manifest records it, and
+    /// `redact --resume` redoes a document reviewed otherwise.
+    pub fn review_settings(&self) -> Value {
+        let model = |c: &crate::vlm::Ollama| json!({"model": c.s.model, "host": crate::vlm::host_name(&c.s.host), "check_threshold": c.s.check_threshold});
+        json!({"vlm_audit": self.vlm_audit, "vlm_rescue": self.vlm_rescue, "vlm_rounds": self.vlm_rounds,
+               "finder": self.reviewer.as_ref().map(|r| model(&r.finder)), "checker": self.reviewer.as_ref().map(|r| model(&r.checker)),
+               "orient": self.orient.as_ref().map(|o| model(o))})
     }
 
     /// The spot masks for page `at` (as the source numbers it) of the
@@ -111,6 +123,82 @@ impl Config {
 pub fn tool_info() -> Value {
     let commit = option_env!("RFPII_COMMIT").filter(|c| !c.is_empty());
     json!({"name": TOOL_NAME, "version": env!("CARGO_PKG_VERSION"), "commit": commit})
+}
+
+/// The SHA-256 of a run's whole set of templates, each by name and
+/// fingerprint (its YAML and reference image), in any order: which
+/// template a page matches, and where its fields lie, depend on all of
+/// them.
+pub fn templates_sha256(templates: &[Template]) -> String {
+    let mut v: Vec<(&str, &str)> = templates.iter().map(|t| (t.name.as_str(), t.fingerprint.as_str())).collect();
+    v.sort();
+    proof::sha256(serde_json::to_string(&v).unwrap_or_default().as_bytes())
+}
+
+/// Whether manifest `m` records a run of its document like the one `cfg`
+/// would make now, so `redact --resume` may keep it: the same source file
+/// (`source_sha`, its SHA-256 now), settings, spot masks, templates (the
+/// whole set, by content: `templates_sha`), tool version and review. A
+/// manifest from before the templates and review were recorded is never
+/// alike: its document is redone.
+pub fn same_run(m: &Value, cfg: &Config, templates_sha: &str, source_sha: &str, page: Option<usize>) -> bool {
+    let spots = m["pages"].as_array().into_iter().flatten().enumerate().all(|(i, p)| {
+        let at = page.unwrap_or(i + 1);
+        p["spot_masks"].as_array().cloned().unwrap_or_default() == cfg.spots_for(source_sha, at)
+    });
+    m["source"]["sha256"].as_str() == Some(source_sha)
+        && m["settings"] == cfg.settings()
+        && m["tool"] == tool_info()
+        && m["templates_sha256"].as_str() == Some(templates_sha)
+        && m["review_settings"] == cfg.review_settings()
+        && spots
+}
+
+/// Where forms taken down from a published folder go: the folder beside
+/// it named after it with "-withdrawn", as `rfpii withdraw` does (out of
+/// the published folder, and out of whatever reads it).
+pub fn withdrawn_dir(root: &Path) -> Result<PathBuf> {
+    let root = std::fs::canonicalize(root)?;
+    match root.file_name() {
+        Some(n) => Ok(root.with_file_name(format!("{}-withdrawn", n.to_string_lossy()))),
+        None => anyhow::bail!("{}: no folder beside it to take forms down to", root.display()),
+    }
+}
+
+/// A file moved from `from` to `to`: renamed, or across file systems
+/// copied and then removed.
+fn move_file(from: &Path, to: &Path) -> Result<()> {
+    if let Some(d) = to.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    if std::fs::rename(from, to).is_err() {
+        std::fs::copy(from, to)?;
+        std::fs::remove_file(from)?;
+    }
+    Ok(())
+}
+
+/// Take a published form down: its PDF (`pdf_rel` under `root`), then its
+/// manifest, moved to the same place under `withdrawn_dir(root)`, the PDF
+/// first, so a failure part way leaves no PDF published without its
+/// manifest; and a note beside them, `why` and when. Where they went, or
+/// None if neither was there.
+pub fn take_down(root: &Path, pdf_rel: &Path, why: &Value) -> Result<Option<PathBuf>> {
+    let pdf = root.join(pdf_rel);
+    let manifest = pdf.with_extension("manifest.json");
+    if !pdf.exists() && !manifest.exists() {
+        return Ok(None);
+    }
+    let to = withdrawn_dir(root)?.join(pdf_rel);
+    for (from, dest) in [(&pdf, to.clone()), (&manifest, to.with_extension("manifest.json"))] {
+        if from.exists() {
+            move_file(from, &dest)?;
+        }
+    }
+    let mut note = why.clone();
+    note["at"] = json!(utc_now());
+    std::fs::write(to.with_extension("withdrawn.json"), crate::pyjson::pretty(&note, 1, true))?;
+    Ok(Some(to))
 }
 
 /// Checks across the pages of one document: one form type; exactly one page
@@ -607,6 +695,8 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
         "supersedes": cfg.supersedes.iter().find(|o| o["source"]["sha256"] == source["sha256"] && o["source"]["page"] == source["page"])
             .map(|o| json!({"manifest_sha256": crate::manifest::digest(o), "output_sha256": o["output"]["pdf_sha256"], "name": o["output"]["file"]})),
         "templates": tmap,
+        "templates_sha256": templates_sha256(templates),
+        "review_settings": cfg.review_settings(),
         "pages": mpages,
         "vlm_review": if reviews.is_empty() { Value::Null } else { Value::Array(reviews) },
     });
@@ -636,6 +726,69 @@ mod tests {
         let half = on_stamps(&spot(100.0, 200.0), &stamp);
         assert!(0.4 < half && half < 0.6, "{half}");
         assert_eq!(on_stamps(&spot(80.0, 120.0), &stamp[1..]), 0.0); // only stamps count
+    }
+
+    fn config() -> Config {
+        Config {
+            templates: String::new(), out: String::new(), review: String::new(), align: AlignSettings::default(), mask: MaskSettings::default(),
+            strict_structure: false, generic: true, vlm_audit: false, vlm_fallback: false, reviewer: None, vlm_rescue: false, vlm_rounds: 2,
+            pdf_signer: None, orient: None, controller: None, transfers: None, kenya_hosts: vec![], supersedes: vec![], notice: true, spot_masks: vec![],
+        }
+    }
+
+    #[test]
+    fn resume_keeps_only_what_the_same_source_templates_tool_and_review_made() {
+        let cfg = config();
+        let sha = "a".repeat(64);
+        let m = json!({"source": {"sha256": sha}, "settings": cfg.settings(), "tool": tool_info(), "templates_sha256": "t1",
+                       "review_settings": cfg.review_settings(), "pages": [{"template": "x"}]});
+        assert!(same_run(&m, &cfg, "t1", &sha, None));
+        // other templates (the layout C fix), another source under the same
+        // name, another version of the tool
+        assert!(!same_run(&m, &cfg, "t2", &sha, None));
+        assert!(!same_run(&m, &cfg, "t1", &"b".repeat(64), None));
+        let mut older = m.clone();
+        older["tool"]["version"] = json!("0.0.1");
+        assert!(!same_run(&older, &cfg, "t1", &sha, None));
+        // reviewed before publishing now, or not any more
+        assert!(!same_run(&m, &Config { vlm_audit: true, ..config() }, "t1", &sha, None));
+        assert!(!same_run(&m, &Config { vlm_rescue: true, ..config() }, "t1", &sha, None));
+        // settings and spot masks, as before
+        assert!(!same_run(&m, &Config { strict_structure: true, ..config() }, "t1", &sha, None));
+        let spot = json!({"sha256": sha, "page": 1, "label": "signature", "box": [0, 0, 10, 10], "source": "review"});
+        assert!(!same_run(&m, &Config { spot_masks: vec![spot], ..config() }, "t1", &sha, None));
+        // a manifest from before templates and review were recorded: redone
+        let mut old = m.clone();
+        old.as_object_mut().unwrap().remove("templates_sha256");
+        assert!(!same_run(&old, &cfg, "t1", &sha, None));
+        let mut old = m.clone();
+        old.as_object_mut().unwrap().remove("review_settings");
+        assert!(!same_run(&old, &cfg, "t1", &sha, None));
+    }
+
+    #[test]
+    fn the_templates_hash_is_of_the_whole_set_in_any_order() {
+        let t = |n: &str, f: &str| Template { fingerprint: f.into(), ..crate::testutil::bare_template(n, "", false, 0) };
+        let both = templates_sha256(&[t("a", "1"), t("b", "2")]);
+        assert_eq!(both, templates_sha256(&[t("b", "2"), t("a", "1")]));
+        assert_ne!(both, templates_sha256(&[t("a", "1"), t("b", "3")]));
+        assert_ne!(both, templates_sha256(&[t("a", "1")]));
+    }
+
+    #[test]
+    fn a_form_taken_down_goes_beside_the_published_folder_with_why() {
+        let d = crate::testutil::tmpdir("take-down");
+        let out = d.join("out");
+        std::fs::create_dir_all(out.join("A")).unwrap();
+        std::fs::write(out.join("A/x.pdf"), b"%PDF").unwrap();
+        std::fs::write(out.join("A/x.manifest.json"), b"{}").unwrap();
+        assert!(take_down(&out, Path::new("A/y.pdf"), &json!({})).unwrap().is_none());
+        let to = take_down(&out, Path::new("A/x.pdf"), &json!({"why": "held"})).unwrap().unwrap();
+        assert_eq!(to, std::fs::canonicalize(&d).unwrap().join("out-withdrawn/A/x.pdf"));
+        assert!(!out.join("A/x.pdf").exists() && !out.join("A/x.manifest.json").exists());
+        assert!(to.exists() && to.with_extension("manifest.json").exists());
+        let note: Value = serde_json::from_str(&std::fs::read_to_string(to.with_extension("withdrawn.json")).unwrap()).unwrap();
+        assert!(note["why"] == "held" && note["at"].is_string());
     }
 
     #[test]

@@ -231,7 +231,11 @@ Useful flags:
 - `--supersedes MANIFEST`: the manifest of a withdrawn form this run
   republishes; the new manifest names it.
 - `--resume`: skip a document whose output and manifest exist from a run
-  with the same settings and spot masks, and redo one whose differ.
+  like this one (the same source file by SHA-256, settings, spot masks,
+  templates, tool version and review), and redo the rest. A manifest from
+  before templates and review were recorded is always redone. A form held
+  when redone has its earlier output taken down to `<out>-withdrawn/`, with
+  why, and the withdrawal entered in the ledger.
 - `--pages 3,7-9`: with `--per-page`, only these pages of each file.
 - `--base DIR`: output paths are the inputs' paths relative to `DIR`, so
   files redacted one at a time land where a run over their folder puts them.
@@ -252,8 +256,9 @@ Useful flags:
   stamp lies over stays visible. By default each number's line across a
   stamp is blacked whole, and a signature's row gets a line through its
   middle (half the row's height), covering that part of the stamp; the rest
-  of the stamp is listed as protected and checked unchanged by `verify`
-  (`--mask-stamps` asks for that default, for older scripts). Recorded in
+  of the stamp is listed as protected and checked unchanged by `verify`.
+  `--mask-stamps` hides more: each field's whole band is blacked across a
+  stamp, signatures' included, and no stamp is protected. Recorded in
   the manifest (`settings.stamps`), and repeated by `verify --rerun`.
 - `--workers`: number of documents processed at once. With `--vlm-audit`,
   use about three per core: most of a document's time is spent waiting for

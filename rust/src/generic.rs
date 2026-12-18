@@ -1262,15 +1262,27 @@ fn free_signatures(l: &mut Layout, top: f64, passes: &[usize], strict: bool) -> 
     // be the signature itself, read as letters
     let lines: Vec<&OLine> = l.lines.iter().filter(|ln| ln.cy() >= top && !stamps::is_stamp_text(&ln.text)).collect();
     let words = capital_words(&lines);
+    let y0 = top.max(0.0) as i32;
+    let mut ink: Option<Mat> = None;
     for (bx, why) in found {
         let cy = (bx.1 + bx.3) / 2.0;
         let padded = (bx.0 - 4.0, bx.1 - 4.0, bx.2 + 4.0, bx.3 + 4.0);
         let core = |w: &BoxF| (bx.2.min(w.2) - bx.0.max(w.0)).max(0.0) * (bx.3.min(w.3) - bx.1.max(w.1)).max(0.0);
         let beside: Vec<BoxF> = words.iter().copied().filter(|w| core(w) <= 0.15 * (bx.2 - bx.0) * (bx.3 - bx.1)).collect();
         // nothing left once cut: masked whole, as found
-        let m = off_words(padded, &beside).unwrap_or(padded);
+        let mut m = off_words(padded, &beside).unwrap_or(padded);
         if m != padded {
-            l.notes.push(format!("collateral text: a signature's mask at y={:.0} cut back off words read as capitals", cy));
+            // ... and so is one whose writing the cut would leave in view:
+            // it runs into the words, or on past them
+            if ink.is_none() {
+                ink = Some(free_ink(l, y0)?);
+            }
+            if cut_shows_ink(ink.as_ref().unwrap(), y0, padded, m, &beside)? {
+                l.notes.push(format!("a signature's mask at y={:.0} not cut back off words read as capitals: its writing runs into them", cy));
+                m = padded;
+            } else {
+                l.notes.push(format!("collateral text: a signature's mask at y={:.0} cut back off words read as capitals", cy));
+            }
         }
         let mut z = Zone::new(&format!("signature-text@{:.0},{:.0}", bx.0, cy), [m.0, m.1, m.2 - m.0, m.3 - m.1], "signature");
         z.search = Some([0.3 * h, 0.3 * h]);
@@ -1316,6 +1328,55 @@ fn capital_words(lines: &[&OLine]) -> Vec<BoxF> {
     out
 }
 
+/// Whether a signature's mask cut back from `padded` to `m` (off `words`)
+/// would leave some of its writing in view: ink left outside `m` that is not
+/// the words' own (within a quarter line of their boxes), or a stroke running
+/// on from the signature, beyond that quarter line, into the part left out.
+/// `ink` is `free_ink`'s from row `y0`; specks under 20 pixels are not
+/// writing, as in `find_free_signatures`.
+fn cut_shows_ink(ink: &Mat, y0: i32, padded: BoxF, m: BoxF, words: &[BoxF]) -> Result<bool> {
+    let e = 0.25 * TEXT_H;
+    let (x0, x1) = ((padded.0.floor() as i32).clamp(0, ink.cols()), (padded.2.ceil() as i32).clamp(0, ink.cols()));
+    let (ya, yb) = ((padded.1.floor() as i32 - y0).clamp(0, ink.rows()), (padded.3.ceil() as i32 - y0).clamp(0, ink.rows()));
+    if x1 <= x0 || yb <= ya {
+        return Ok(false);
+    }
+    let roi = util::morph(&crop(ink, x0, ya, x1, yb)?, imgproc::MORPH_OPEN, &util::ones_kernel(2, 2)?)?;
+    let (lab, st, _) = util::components(&roi)?;
+    let labv = util::labels_vec(&lab)?;
+    let (mut signing, mut shown) = (vec![false; st.len()], vec![false; st.len()]);
+    let rw = (x1 - x0) as usize;
+    for (p, &k) in labv.iter().enumerate() {
+        if k <= 0 || st[k as usize][4] < 20 {
+            continue;
+        }
+        let (x, y) = ((x0 + (p % rw) as i32) as f64 + 0.5, (ya + y0 + (p / rw) as i32) as f64 + 0.5);
+        let worded = words.iter().any(|w| w.0 - e <= x && x <= w.2 + e && w.1 - e <= y && y <= w.3 + e);
+        if m.0 <= x && x <= m.2 && m.1 <= y && y <= m.3 {
+            signing[k as usize] |= !worded;
+        } else if !worded {
+            return Ok(true);
+        } else {
+            shown[k as usize] = true;
+        }
+    }
+    Ok((1..st.len()).any(|k| signing[k] && shown[k]))
+}
+
+/// The ink `find_free_signatures` looks at, from row `y0` down: rule lines
+/// and stamps taken out.
+fn free_ink(l: &Layout, y0: i32) -> Result<Mat> {
+    let h = TEXT_H;
+    let sub = crop(&l.gray, 0, y0, l.gray.cols(), l.gray.rows())?;
+    let mut ink = masking::ink_mask(&sub, h, true)?;
+    let rls = util::morph(&ink, imgproc::MORPH_OPEN, &util::rect_kernel((3.0 * h) as i32, 1)?)?;
+    ink = util::subtract(&ink, &util::dilate(&rls, &util::ones_kernel(3, 3)?)?)?;
+    for st in &l.stamps {
+        imgproc::circle(&mut ink, Point::new(st.cx as i32, (st.cy - y0 as f64) as i32), (st.r * 1.1 + 4.0) as i32, Scalar::all(0.0), -1, imgproc::LINE_8, 0)?;
+    }
+    Ok(ink)
+}
+
 /// `b` cut back off every box in `words` it overlaps, keeping the largest
 /// part left on one side of each; None if nothing is left (it lies within
 /// the words).
@@ -1347,13 +1408,7 @@ fn find_free_signatures(l: &Layout, top: f64, passes: &[usize], strict: bool, tr
     if ((hh_total - y0) as f64) < h {
         return Ok(vec![]);
     }
-    let sub = crop(&l.gray, 0, y0, l.gray.cols(), l.gray.rows())?;
-    let mut ink = masking::ink_mask(&sub, h, true)?;
-    let rls = util::morph(&ink, imgproc::MORPH_OPEN, &util::rect_kernel((3.0 * h) as i32, 1)?)?;
-    ink = util::subtract(&ink, &util::dilate(&rls, &util::ones_kernel(3, 3)?)?)?;
-    for st in &l.stamps {
-        imgproc::circle(&mut ink, Point::new(st.cx as i32, (st.cy - y0 as f64) as i32), (st.r * 1.1 + 4.0) as i32, Scalar::all(0.0), -1, imgproc::LINE_8, 0)?;
-    }
+    let mut ink = free_ink(l, y0)?;
     let idx: Vec<usize> = (0..l.lines.len()).filter(|&i| l.lines[i].cy() >= top && !stamps::is_stamp_text(&l.lines[i].text)).collect();
     let lines: Vec<&OLine> = idx.iter().map(|&i| &l.lines[i]).collect();
     let passes: Vec<Vec<&OLine>> = (0..passes.len())
@@ -1947,7 +2002,7 @@ pub fn redact_generic(img: &Mat, ms: &MaskSettings, rng: &mut PyRandom, verify: 
     if verify {
         for fl in &l.fields {
             if fl.kind == "signature" && fl.source == "free-text" {
-                continue; // masked whole, box and all
+                continue; // masked whole, box and all, or cut back only off words its writing doesn't reach (`free_signatures`)
             }
             let r = if fl.kind == "signature" {
                 let opts = SigOptions { reach: masking::Reach::default(), reference: None, printed: Some(&print_mask), centered: fl.source != "table", strikes: struck(fl), exclude: stamp_ink.as_ref(), hang: hang(&l, fl) };

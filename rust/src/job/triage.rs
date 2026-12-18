@@ -1,7 +1,9 @@
 //! Triage of held pages (HARNESS.md §4.7). Each held page gets its text
 //! diagnostics (numbers and printed words). With `held_pages: cloud`, its
 //! triage view (every mask the redactor placed, 512 px long) goes to the
-//! vision model, which says what kind of page it is; a page of the job's
+//! vision model, which says what kind of page it is; a page no mask could
+//! be placed on gets no triage view (it would go unredacted) and is sorted
+//! as without the cloud. A page of the job's
 //! form whose fields couldn't be placed then goes at full resolution to
 //! locate them, and is redacted again with those boxes as spot masks, to go
 //! through every gate and QA like any other page, always reviewed. Without
@@ -74,7 +76,17 @@ impl Job {
             d["reason"] = json!(crate::annex::normalise_reason(&reason));
             self.journal.tool("triage", "diagnose", json!({"source": u.src, "page": u.page_no()}), &d)?;
             let mut sent: Vec<Value> = Vec::new();
-            let v = if cloud { Some(self.held_view(&u, Mode::Triage)?) } else { None };
+            // a page no mask could be placed on stays here
+            let v = match cloud {
+                true => match self.held_view(&u, Mode::Triage) {
+                    Ok(v) => Some(v),
+                    Err(e) => {
+                        self.journal.decision("triage", "not sent", json!([format!("{:#}", e)]), json!({"source": u.src, "page": u.page_no(), "mode": "triage"}))?;
+                        None
+                    }
+                },
+                false => None,
+            };
             if let Some(v) = &v {
                 sent.push(json!({"mode": "triage", "size": format!("{} px", view::TRIAGE_SIDE), "sha256": v.sha256}));
             }

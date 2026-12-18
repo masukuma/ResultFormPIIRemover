@@ -181,6 +181,76 @@ impl Policy {
         Ok(p)
     }
 
+    /// The policy a job runs when the orchestrator compiled `compiled` from
+    /// the instructions and the job file gives `given`: what the operator
+    /// wrote in the job file wins; the compiled policy fills the choices it
+    /// leaves unset, and may hide more than it says, never less. Each
+    /// compiled choice that differs from the job file's is noted (raised),
+    /// with which was taken.
+    pub fn with_job_file(compiled: Policy, given: Option<&Value>) -> Result<Policy> {
+        let Some(v) = given else { return Ok(compiled) };
+        let file = Policy::from_value(v)?;
+        let val = |x: Value| match x {
+            Value::String(s) => s,
+            v => v.to_string(),
+        };
+        let mut notes: Vec<Note> = Vec::new();
+        // whether the compiled choice is taken: where the job file leaves
+        // the field unset, or the compiled choice (when it differs) hides more
+        let mut compiled_taken = |name: &str, mine: Value, theirs: Value, hides_more: bool| -> bool {
+            if v.get(name).is_none() {
+                return true;
+            }
+            if mine == theirs {
+                return false;
+            }
+            let settled = if hides_more {
+                format!("the job file sets {}; the compiled choice hides more and is taken", val(mine))
+            } else {
+                format!("the job file sets {}, which is kept: a compiled policy only fills what the job file leaves unset, or hides more", val(mine))
+            };
+            notes.push(Note { instruction: format!("{}: {} (as compiled from the instructions)", name, val(theirs)), settled });
+            hides_more
+        };
+        let mut p = compiled.clone();
+        if !compiled_taken("ids", json!(file.ids), json!(compiled.ids), compiled.ids == Ids::Whole) {
+            p.ids = file.ids;
+        }
+        if !compiled_taken("phones", json!(file.phones), json!(compiled.phones), compiled.phones == Phones::Whole) {
+            p.phones = file.phones;
+        }
+        if !compiled_taken("hide", json!(file.hide), json!(compiled.hide), compiled.hide > file.hide) {
+            p.hide = file.hide;
+        }
+        if !compiled_taken("phone_tail", json!(file.phone_tail), json!(compiled.phone_tail), false) {
+            p.phone_tail = file.phone_tail;
+        }
+        if !compiled_taken("stamps", json!(file.stamps), json!(compiled.stamps), compiled.stamps == Stamps::Bands) {
+            p.stamps = file.stamps;
+        }
+        if !compiled_taken("signatures", json!(file.signatures), json!(compiled.signatures), false) {
+            p.signatures = file.signatures;
+        }
+        if !compiled_taken("uncertain_tables", json!(file.uncertain_tables), json!(compiled.uncertain_tables), compiled.uncertain_tables != Tables::Widen) {
+            p.uncertain_tables = file.uncertain_tables;
+        }
+        if !compiled_taken("vision_review", json!(file.vision_review), json!(compiled.vision_review), compiled.vision_review == Review::EveryPage) {
+            p.vision_review = file.vision_review;
+        }
+        if !compiled_taken("per_page", json!(file.per_page), json!(compiled.per_page), false) {
+            p.per_page = file.per_page;
+        }
+        if p.phone_tail < p.hide {
+            notes.push(Note { instruction: format!("phone_tail {} with hide {}", p.phone_tail, p.hide), settled: format!("{} digits can't be hidden within the last {}: phone_tail raised to {}", p.hide, p.phone_tail, p.hide) });
+            p.phone_tail = p.hide;
+        }
+        p.raised.extend(file.raised);
+        p.raised.extend(notes);
+        p.refused.extend(file.refused);
+        p.unsupported.extend(file.unsupported);
+        Ok(p)
+    }
+
     /// Instructions to hide what `rfpii` never masks (names, results),
     /// found by plain matching, sentence by sentence, whatever compiled the
     /// policy: each is unsupported unless already listed. A sentence that
@@ -311,6 +381,31 @@ mod tests {
         // every field a model must fill in is in the schema
         let req = Policy::schema()["required"].as_array().unwrap().len();
         assert_eq!(req, serde_json::to_value(Policy::default()).unwrap().as_object().unwrap().len());
+    }
+
+    #[test]
+    fn the_job_files_policy_wins_over_the_compiled_one_unless_that_hides_more() {
+        let compiled = Policy::from_value(&json!({"ids": "three", "hide": 3, "phone_tail": 6, "stamps": "bands", "uncertain_tables": "widen", "vision_review": "every_page", "per_page": "yes",
+                                                  "unsupported": [{"instruction": "hide the names", "settled": "never masked"}]})).unwrap();
+        let file = json!({"ids": "whole", "hide": 5, "phone_tail": 8, "stamps": "protected", "uncertain_tables": "hold", "per_page": "no"});
+        let p = Policy::with_job_file(compiled.clone(), Some(&file)).unwrap();
+        // the operator's choices stand where the compiled ones hide less
+        assert_eq!((p.ids, p.hide, p.phone_tail, p.uncertain_tables, p.per_page), (Ids::Whole, 5, 8, Tables::Hold, PerPage::No));
+        // where the compiled one hides more, it is taken; where the job file
+        // says nothing, the compiled one fills in
+        assert_eq!((p.stamps, p.vision_review, p.phones), (Stamps::Bands, Review::EveryPage, Phones::Tail));
+        // each difference is noted, and what the compiled policy couldn't do stays listed
+        for f in ["ids", "hide", "phone_tail", "stamps", "uncertain_tables", "per_page"] {
+            assert!(p.raised.iter().any(|n| n.instruction.starts_with(&format!("{}:", f))), "{}: {:?}", f, p.raised);
+        }
+        assert!(p.raised.iter().find(|n| n.instruction.starts_with("stamps:")).unwrap().settled.contains("hides more and is taken"));
+        assert_eq!(p.unsupported.len(), 1);
+        // no job-file policy: the compiled one as it is
+        assert_eq!(Policy::with_job_file(compiled.clone(), None).unwrap(), compiled);
+        // a compiled hide above the job file's phone tail: the tail follows
+        let p = Policy::with_job_file(Policy::from_value(&json!({"hide": 7, "phone_tail": 7})).unwrap(), Some(&json!({"phone_tail": 6}))).unwrap();
+        assert_eq!((p.hide, p.phone_tail), (7, 7));
+        assert!(Policy::from_value(&serde_json::to_value(&p).unwrap()).is_ok());
     }
 
     #[test]

@@ -180,12 +180,21 @@ pub fn ledger_append(path: &Path, manifest_hash: &str, source_sha256: &str, outp
 /// or the withdrawal of a published form. `fields` go in with `type` and
 /// `at`; the entry is signed by `key` and chained like any other.
 pub fn ledger_event(path: &Path, kind: &str, fields: Value, key: &SigningKey) -> Result<Value> {
+    ledger_event_by(path, kind, fields, Some(key))
+}
+
+/// `ledger_event`, signed by `key` if there is one: a run with no key
+/// (whose manifests are unsigned too) still records what it took down.
+pub fn ledger_event_by(path: &Path, kind: &str, fields: Value, key: Option<&SigningKey>) -> Result<Value> {
     let (prev, seq) = ledger_tail(path)?;
     let mut e = json!({"seq": seq, "prev": prev, "type": kind, "at": crate::process::utc_now()});
     for (k, v) in fields.as_object().cloned().unwrap_or_default() {
         e[k] = v;
     }
-    let mut e = sign(&e, key);
+    let mut e = match key {
+        Some(k) => sign(&e, k),
+        None => e,
+    };
     let h = entry_hash(&e);
     e["entry_hash"] = Value::String(h);
     write_entry(path, &e)?;

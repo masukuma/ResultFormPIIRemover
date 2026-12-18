@@ -398,17 +398,21 @@ fn a_job_with_models_reviews_fixes_releases_and_reports() {
     let orig = root.join("in").join(pdf.strip_prefix(o.join("public")).unwrap()).with_extension("jpg");
     let (rc, text) = rfpii(&["verify", s(&pdf), "--original", s(&orig), "--pubkey", s(&o.join("public/signing_key.pub.pem")), "--ledger", s(&o.join("public/ledger.jsonl")), "--rerun", s(&root.join("templates"))]);
     assert!(rc == 0 && text.contains("reproduces the same output"), "{}", text);
-    // the held page: a triage view, then full resolution to locate fields
+    // the held page: no mask could be placed on it, so no triage view (it
+    // would have gone unredacted); the orchestrator sorts it from its
+    // diagnostics, then it goes at full resolution to locate fields
     let held = &r["held_sent_to_cloud"][0];
     assert_eq!(held["document"], "South/blank.jpg");
     let modes: Vec<&str> = held["images"].as_array().unwrap().iter().map(|i| i["mode"].as_str().unwrap()).collect();
-    assert_eq!(modes, vec!["triage", "locate"]);
+    assert_eq!(modes, vec!["locate"]);
+    assert!(events(&root, "decision").iter().any(|e| e["phase"] == "triage" && e["choice"] == "not sent" && e["reasons"].to_string().contains("no mask could be placed")));
     assert_eq!(r["held"]["pages"][0]["action"], "located: still held");
     let transfers: Vec<Value> = std::fs::read_to_string(o.join("staging/transfers.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let purposes: Vec<&str> = transfers.iter().map(|t| t["purpose"].as_str().unwrap()).collect();
-    for p in ["review of a published page", "triage of a held page", "locating the fields of a held page"] {
+    for p in ["review of a published page", "locating the fields of a held page"] {
         assert!(purposes.contains(&p), "no transfer for {}: {:?}", p, purposes);
     }
+    assert!(!purposes.contains(&"triage of a held page"), "{:?}", purposes);
     assert!(transfers.iter().all(|t| t["recipient"]["host"] == "127.0.0.2" && !t["images_sha256"].as_array().unwrap().is_empty()));
     canaries(&root, &h);
     // every answered request's tokens, as the host counted them, by model
@@ -420,6 +424,27 @@ fn a_job_with_models_reviews_fixes_releases_and_reports() {
     // the orchestrator saw the pilot's figures, scrubbed but readable
     let note = h.requests.lock().unwrap().iter().find(|(_, b)| asks(b) == "pilot note").map(|(_, b)| b["messages"][0]["content"].as_str().unwrap().to_string()).unwrap();
     assert!(note.contains(r#""group":"photo""#) && note.contains(r#""published":3"#), "{}", note);
+
+    // the group re-opened before the next run: the gate holds it, and what
+    // the first run released comes down from public/, said so in the report
+    std::fs::create_dir_all(o.join("incidents")).unwrap();
+    std::fs::write(o.join("incidents/reopened.json"), json!({"photo": "re-opened to test the gate"}).to_string()).unwrap();
+    assert_eq!(rfpii(&["job", s(&job)]).0, 2);
+    let again = read(&o.join("report.json"));
+    let g = &again["groups"][0];
+    assert_eq!((g["released"].as_u64(), g["withdrawn"].as_array().map(|w| w.len())), (Some(0), Some(3)), "{}", g);
+    for name in ["North/f1", "North/f2", "South/f3"] {
+        assert!(!o.join(format!("public/{}.pdf", name)).exists() && !o.join(format!("public/{}.manifest.json", name)).exists(), "{} still public", name);
+        assert!(o.join(format!("public-withdrawn/{}.pdf", name)).exists() && o.join(format!("public-withdrawn/{}.manifest.json", name)).exists(), "{}", name);
+    }
+    assert!(g["withdrawn"][0]["why"].as_str().unwrap().contains("re-opened to test the gate"), "{}", g["withdrawn"]);
+    assert!(std::fs::read_to_string(o.join("report.md")).unwrap().contains("taken down from `public/`"));
+    // cleared: released again, the same manifests, which verify as before
+    std::fs::remove_file(o.join("incidents/reopened.json")).unwrap();
+    assert_eq!(rfpii(&["job", s(&job)]).0, 2);
+    assert_eq!(read(&o.join("report.json"))["groups"][0]["released"].as_u64(), Some(3));
+    let (rc, text) = rfpii(&["verify", s(&pdf), "--original", s(&orig), "--pubkey", s(&o.join("public/signing_key.pub.pem")), "--ledger", s(&o.join("public/ledger.jsonl"))]);
+    assert!(rc == 0, "{}", text);
 
     // leaks found after release: each form withdrawn, the incident recorded;
     // the third of one kind re-opens the group
@@ -454,12 +479,17 @@ fn a_job_asking_to_hide_names_is_redacted_but_not_released() {
         "triage" => json!({"kind": "blank", "turned": false, "cut_off": false, "faint": false, "declaration_visible": false, "agents_visible": false, "action": "not_for_this_job"}),
         _ => json!("[]"),
     });
-    let job = job_setup(&root, &format!("instructions: |\n  Hide ID numbers completely. Also hide the agents' names.\ndpia: {{reference: ODPC/DPIA/2026/3, status: approved}}\nmodels: {{orchestrator: [orch], vision: [eyes], host: \"{}\"}}\n", h.url));
+    // the operator's job file asks 4 characters hidden and IDs as usual:
+    // its 4 stands over the compiled 3; the compiled "whole" hides more
+    let job = job_setup(&root, &format!("instructions: |\n  Hide ID numbers completely. Also hide the agents' names.\npolicy: {{ids: three, hide: 4}}\ndpia: {{reference: ODPC/DPIA/2026/3, status: approved}}\nmodels: {{orchestrator: [orch], vision: [eyes], host: \"{}\"}}\n", h.url));
     assert_eq!(rfpii(&["job", s(&job)]).0, 2);
     let o = root.join("out");
     let r = read(&o.join("report.json"));
-    // redacted and checked as compiled, every page reviewed, nothing released
-    assert_eq!(read(&o.join("staging/North/f1.manifest.json"))["settings"]["full_ids"], true);
+    // redacted and checked as compiled under the job file's policy, every
+    // page reviewed, nothing released
+    let settings = &read(&o.join("staging/North/f1.manifest.json"))["settings"];
+    assert_eq!((settings["full_ids"].as_bool(), settings["hide"].as_u64()), (Some(true), Some(4)), "{}", settings);
+    assert_eq!(r["policy"]["flags"], json!(["--full-ids", "--hide", "4"]));
     let g = &r["groups"][0];
     assert!(g["released"] == 0 && g["leak_rate"]["met"] == true);
     let failed: Vec<&Value> = g["gate"].as_array().unwrap().iter().filter(|c| c["ok"] == false).collect();
@@ -483,16 +513,23 @@ fn a_held_view_sent_abroad_is_recorded_even_when_the_reply_is_unreadable() {
     // the vision model answers the triage view with something that isn't
     // JSON: no verdict, so the page is sorted by fixed rules and never sent
     // at full resolution; but its triage view left, so it is a transfer.
+    // The held document: a form, then a blank page, redacted whole: its
+    // first page, masked, is its triage view. The blank page held alone has
+    // no mask, so no view of it leaves.
     let h = host(|_, body| match asks(body) {
         "policy" => default_policy(),
         "pilot note" => json!({"note": "fine", "groups": []}),
         "triage" => json!("sorry, I can't tell"),
         _ => json!("[]"),
     });
-    let job = job_setup(&root, &format!("dpia: {{reference: ODPC/DPIA/2026/4, status: approved}}\nheld_pages: cloud\nmodels: {{orchestrator: [orch], vision: [eyes], host: \"{}\"}}\n", h.url));
+    let job = job_setup(&root, &format!("dpia: {{reference: ODPC/DPIA/2026/4, status: approved}}\nheld_pages: cloud\npolicy: {{per_page: \"no\"}}\nmodels: {{orchestrator: [orch], vision: [eyes], host: \"{}\"}}\n", h.url));
+    std::fs::write(root.join("in/South/pair.pdf"), pdf_of(&[&form_jpeg(4, 85), &blank_jpeg()])).unwrap();
     assert_eq!(rfpii(&["job", s(&job)]).0, 2);
     let o = root.join("out");
-    let triage = events(&root, "model").into_iter().find(|e| e["purpose"] == "triage").unwrap();
+    let triage: Vec<Value> = events(&root, "model").into_iter().filter(|e| e["purpose"] == "triage").collect();
+    let (viewed, unviewed): (Vec<&Value>, Vec<&Value>) = triage.iter().partition(|e| !e["images_sent"].as_array().unwrap().is_empty());
+    assert!(viewed.len() == 1 && unviewed.len() == 1, "{:?}", triage);
+    let triage = viewed[0];
     assert!(triage.get("error").is_some() && triage["images_sent"].as_array().unwrap().len() == 1, "{}", triage);
     let transfers: Vec<Value> = std::fs::read_to_string(o.join("staging/transfers.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let held: Vec<&Value> = transfers.iter().filter(|t| t["purpose"] == "triage of a held page").collect();

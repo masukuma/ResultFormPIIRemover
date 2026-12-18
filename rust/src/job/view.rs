@@ -4,8 +4,10 @@
 //!            on it; it takes a manifest, never a path to any other file;
 //! held_view  a held page, only in a job that lets held pages go to the
 //!            cloud model: a triage view (the page with every mask the
-//!            redactor placed, 512 px long, too small to read handwriting),
-//!            or, to locate its fields, the page itself at full resolution.
+//!            redactor placed, 512 px long, too small to read handwriting;
+//!            refused when no mask could be placed, as it would show the
+//!            page unredacted), or, to locate its fields, the page itself at
+//!            full resolution.
 //!
 //! Each returns the image as it is to be sent, with its SHA-256. A job
 //! registers each with its guard (`vlm::Guard`), which checks every image a
@@ -207,18 +209,26 @@ impl Mode {
 /// A held page with every mask the redactor can place: read as `redact`
 /// reads it, then, if it fails, read again with the gates off and the
 /// columns it couldn't confirm hidden whole (as `examples/held_dbg.rs`
-/// does). The page as it is if nothing could be placed.
-fn masked(img: &Mat, templates: &[Template], ms: &MaskSettings) -> Result<Mat> {
+/// does). None if no mask could be placed: the page as it is would be the
+/// page unredacted.
+fn masked(img: &Mat, templates: &[Template], ms: &MaskSettings) -> Result<Option<Mat>> {
     let al = AlignSettings::default();
     let first = redact_page(img, templates, &al, ms, &mut PyRandom::new(0), &PageOptions { generic: true, ..Default::default() })?;
-    let image = match first.image {
-        Some(i) => Some(i),
+    let r = match first.image {
+        Some(_) => first,
         None => {
             let po = PageOptions { generic: true, verify: false, whole: vec![first.unsure.clone()], ..Default::default() };
-            redact_page(img, templates, &al, ms, &mut PyRandom::new(0), &po)?.image
+            redact_page(img, templates, &al, ms, &mut PyRandom::new(0), &po)?
         }
     };
-    Ok(image.unwrap_or_else(|| img.clone()))
+    let placed = r.blocks.as_ref().is_some_and(|b| b.any());
+    Ok(r.image.filter(|_| placed))
+}
+
+/// A triage view of a masked page: its long side at most `TRIAGE_SIDE`.
+fn triage_view(masked: &Mat, format: &str) -> Result<View> {
+    let (small, f) = shrink(masked, TRIAGE_SIDE)?;
+    View::new(small, [0.0, 0.0, f], format)
 }
 
 /// Whether the job in `job_dir` lets page `page` of `src` be shown to the
@@ -257,10 +267,10 @@ pub fn held_view(src: &str, page: usize, mode: Mode, templates: &[Template], ms:
     let (sp, _) = io::source_page(src, &data, page)?;
     match mode {
         Mode::Locate => View::new(sp.pixels, [0.0, 0.0, 1.0], format),
-        Mode::Triage => {
-            let (small, f) = shrink(&masked(&sp.pixels, templates, ms)?, TRIAGE_SIDE)?;
-            View::new(small, [0.0, 0.0, f], format)
-        }
+        Mode::Triage => match masked(&sp.pixels, templates, ms)? {
+            Some(m) => triage_view(&m, format),
+            None => bail!("refusing: no mask could be placed on page {} of {}, so its triage view would show it unredacted; it is sorted here, from its diagnostics", page, src),
+        },
     }
 }
 
@@ -286,13 +296,28 @@ mod tests {
     }
 
     #[test]
+    fn a_held_page_no_mask_could_be_placed_on_gets_no_triage_view() {
+        // a scribble no template or reading places, so nothing masked: as it
+        // is, it would go out unredacted (512 px long) under a record saying
+        // it was masked
+        let d = crate::testutil::tmpdir("held-unmasked");
+        let mut page = crate::testutil::bgr(2000, 1400, [255, 255, 255]);
+        let pts: Vec<(i32, i32)> = (0..60).map(|k| (300 + 8 * k, 1000 + ((k as f64 * 0.7).sin() * 40.0) as i32)).collect();
+        crate::testutil::polyline(&mut page, &pts, opencv::core::Scalar::all(0.0), 4);
+        let src = d.join("p.png");
+        std::fs::write(&src, io::encode(&page, "png", 0).unwrap()).unwrap();
+        let Err(e) = held_view(&src.to_string_lossy(), 1, Mode::Triage, &[], &MaskSettings::default(), "png") else { panic!("a triage view of a page with no mask") };
+        assert!(e.to_string().contains("no mask could be placed"), "{}", e);
+    }
+
+    #[test]
     fn a_triage_view_is_small_and_a_view_maps_boxes_back_to_the_page() {
         let d = crate::testutil::tmpdir("held-view");
         let page = crate::testutil::bgr(2000, 1400, [255, 255, 255]);
         let src = d.join("p.png");
         std::fs::write(&src, io::encode(&page, "png", 0).unwrap()).unwrap();
         let s = src.to_string_lossy();
-        let v = held_view(&s, 1, Mode::Triage, &[], &MaskSettings::default(), "png").unwrap();
+        let v = triage_view(&page, "png").unwrap();
         assert_eq!((v.image.rows(), v.image.cols()), (512, 358));
         assert_eq!(v.sha256, crate::proof::sha256(&v.encoded));
         let full = held_view(&s, 1, Mode::Locate, &[], &MaskSettings::default(), "png").unwrap();
