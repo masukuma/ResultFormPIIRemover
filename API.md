@@ -782,8 +782,11 @@ out (see also `legal/A-data-protection.md`). It is a summary for the
 operator, not legal advice.
 
 - **The customer is the controller; the operator is its processor**
-  (§2.9). Each account's controller record names the customer as
-  controller, with its registration, legal basis and purpose; the platform
+  (§2.9). That is the platform's position and the authors' reading, not a
+  ruling: an operator that processes a form other than as the customer
+  instructs is deemed the controller for that processing (s.42(3)). Each
+  account's controller record names the customer as controller, with its
+  registration, legal basis and purpose; the platform
   sets `operator_role: "processor"` and lists itself, and the model host
   when pages are sent to one, among the processors. The record's hash and
   main fields go into every manifest `rfpii` writes. The operator should
@@ -800,8 +803,11 @@ operator, not legal advice.
   verified crops (HARNESS.md §2, §7).
 - **Transfers abroad are recorded.** Every call that sends a page to a
   model host outside Kenya is recorded in `transfers.jsonl` with what
-  regulation 41(2) asks (date and time, recipient, justification,
-  description of the data, hashes of the images); it is part of every job's
+  regulation 41(2) asks of a transfer that relies on appropriate
+  safeguards (date and time, recipient, justification, description of the
+  data), kept and provided to the Data Commissioner on request, plus hashes
+  of the images; for a transfer on another basis it is, on our reading, the
+  proof s.48 and regulation 5(3) call for. It is part of every job's
   outputs (§2.1). Name hosts in Kenya in `KENYA_HOSTS`.
 - **Regulation 26: election data in Kenya.** Processing "for the purpose of
   … facilitating the conduct of elections" must go "through a server and
