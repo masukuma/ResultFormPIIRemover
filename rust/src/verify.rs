@@ -203,6 +203,32 @@ fn pdf_signature(r: &mut Report, pdf: &[u8], m: &Value, trust: &[PathBuf]) -> Re
     Ok(())
 }
 
+/// The folder of one re-run, only the user's, under the temporary folder:
+/// named at random, so that re-runs at once in one process (the tests'
+/// threads) or a name planted there beforehand can't share it; removed
+/// when dropped, whether the re-run finished or failed.
+pub struct RerunDir(pub PathBuf);
+
+impl RerunDir {
+    pub fn new() -> Result<RerunDir> {
+        let mut b = [0u8; 8];
+        mf::getrandom_fill(&mut b)?;
+        let hex: String = b.iter().map(|x| format!("{:02x}", x)).collect();
+        let d = std::env::temp_dir().join(format!("rfpii-rerun-{}-{}", std::process::id(), hex));
+        let mut db = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut db, 0o700);
+        db.create(&d)?; // fails if anything is there already
+        Ok(RerunDir(d))
+    }
+}
+
+impl Drop for RerunDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 pub fn verify(a: &VerifyArgs) -> Result<Report> {
     let mut r = Report::default();
     let manifest_path: PathBuf = match a.manifest {
@@ -416,12 +442,12 @@ pub fn verify(a: &VerifyArgs) -> Result<Report> {
         let st = &m["settings"];
         // the re-run's own output is a redacted copy of the form: it goes to
         // a folder of its own, removed afterwards, never next to the user's files
-        let work = std::env::temp_dir().join(format!("rfpii-rerun-{}", std::process::id()));
+        let work = RerunDir::new()?;
         let ms = MaskSettings::from_record(st);
         let cfg = Config {
             templates: tdir.to_string_lossy().into_owned(),
-            out: work.join("out").to_string_lossy().into_owned(),
-            review: work.join("review").to_string_lossy().into_owned(),
+            out: work.0.join("out").to_string_lossy().into_owned(),
+            review: work.0.join("review").to_string_lossy().into_owned(),
             align: AlignSettings::from_json(&st["align"]),
             mask: ms,
             strict_structure: st["strict_structure"].as_bool().unwrap_or(false),
@@ -453,7 +479,7 @@ pub fn verify(a: &VerifyArgs) -> Result<Report> {
         let seed = u64::from_str_radix(m["seed"].as_str().unwrap_or("0"), 16)?;
         let page = m["source"]["page"].as_u64().map(|k| k as usize);
         let o = process_document(&orig.to_string_lossy(), m["source"]["path"].as_str().unwrap_or(""), page, &templates, &cfg, Some(seed), None, Some(&m));
-        let _ = std::fs::remove_dir_all(&work);
+        drop(work);
         let o = o?;
         let digests = |pages: &Value| -> Vec<String> { pages.as_array().map(|a| a.iter().map(|p| p["output_image_sha256"].as_str().unwrap_or("").to_string()).collect()).unwrap_or_default() };
         let same = o.ok && o.manifest.as_ref().map(|om| digests(&om["pages"]) == digests(&m["pages"])).unwrap_or(false);

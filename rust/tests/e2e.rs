@@ -99,7 +99,15 @@ fn published_form_verifies() {
     assert!(std::fs::read_dir(root.join("overlay")).unwrap().any(|e| e.unwrap().path().extension().map(|x| x == "png").unwrap_or(false)));
     // the re-run's copy of the form is not left behind
     assert!(std::fs::read_dir(root.join("overlay")).unwrap().all(|e| e.unwrap().path().is_file()));
-    assert!(!std::env::temp_dir().join(format!("rfpii-rerun-{}", std::process::id())).exists());
+    // the re-run's folder is its own, private, and removed afterwards
+    let dir = rfpii::verify::RerunDir::new().unwrap();
+    let other = rfpii::verify::RerunDir::new().unwrap();
+    assert_ne!(dir.0, other.0);
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&dir.0).unwrap().permissions()) & 0o777, 0o700);
+    let path = dir.0.clone();
+    std::fs::write(path.join("x"), b"x").unwrap();
+    drop(dir);
+    assert!(!path.exists());
     let batch = std::fs::read_dir(root.join("out/batches")).unwrap().next().unwrap().unwrap().path();
     let b: Value = serde_json::from_str(&std::fs::read_to_string(batch).unwrap()).unwrap();
     assert_eq!(b["count"], 1);
