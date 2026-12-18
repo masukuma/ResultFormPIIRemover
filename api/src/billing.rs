@@ -7,11 +7,13 @@
 //! and settles when it ends: the forms it released are counted (free forms
 //! first, then credits) and the rest of the reservation is let go. Credits
 //! are kept in a ledger of signed entries, whose sum is the balance; each
-//! purchase or positive adjustment is a lot that settled jobs, expiries
-//! and negative adjustments take from, soonest-expiring first. Admission,
-//! settlement and every change to credits happen in IMMEDIATE
-//! transactions. Purchases are in integer cents; the operator's cost is in
-//! micro-dollars.
+//! purchase or positive adjustment is a lot that settled jobs, expiries,
+//! refunds and negative adjustments take from, soonest-expiring first.
+//! What no lot holds any more (credits of a refunded purchase already
+//! used) is owed: a negative entry of no lot, so the balance goes below
+//! zero and no job starts until it is covered. Admission, settlement and
+//! every change to credits happen in IMMEDIATE transactions. Purchases are
+//! in integer cents; the operator's cost is in micro-dollars.
 
 use anyhow::Result;
 use axum::http::StatusCode;
@@ -91,16 +93,23 @@ pub struct Credits {
     pub expired: i64,
     /// the operator's adjustments, signed
     pub adjusted: i64,
+    /// taken back for refunded or disputed purchases (net of what a won
+    /// dispute gave back)
+    pub refunded: i64,
     /// held by jobs not yet settled
     pub reserved: i64,
     /// what a new job may reserve
     pub available: i64,
+    /// forms used or taken back that no credit covers: the balance below
+    /// zero; while it is above 0 no job starts
+    pub owed: i64,
 }
 
 impl Credits {
     pub fn to_value(&self, prices: &Prices) -> Value {
-        json!({"bought": self.bought, "used": self.used, "expired": self.expired, "adjusted": self.adjusted, "reserved": self.reserved,
-               "available": self.available, "expire_after_days": (prices.credit_expiry_days > 0).then_some(prices.credit_expiry_days)})
+        json!({"bought": self.bought, "used": self.used, "expired": self.expired, "adjusted": self.adjusted, "refunded": self.refunded,
+               "reserved": self.reserved, "available": self.available, "owed": self.owed,
+               "expire_after_days": (prices.credit_expiry_days > 0).then_some(prices.credit_expiry_days)})
     }
 }
 
@@ -117,7 +126,7 @@ struct Lot {
 fn lots(conn: &Connection, account: &str) -> Result<Vec<Lot>> {
     let mut st = conn.prepare_cached(
         "SELECT l.id, l.forms + COALESCE((SELECT SUM(d.forms) FROM credit_ledger d WHERE d.lot_id = l.id), 0), l.expires_at
-         FROM credit_ledger l WHERE l.account_id = ?1 AND l.lot_id IS NULL ORDER BY l.expires_at IS NULL, l.expires_at, l.id",
+         FROM credit_ledger l WHERE l.account_id = ?1 AND l.lot_id IS NULL AND l.forms > 0 ORDER BY l.expires_at IS NULL, l.expires_at, l.id",
     )?;
     let rows = st.query_map([account], |r| Ok(Lot { id: r.get(0)?, remaining: r.get(1)?, expires_at: r.get(2)? }))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
@@ -128,12 +137,19 @@ fn reserved_credits(conn: &Connection, account: &str) -> Result<i64> {
     Ok(conn.query_row("SELECT COALESCE(SUM(reserved_credits), 0) FROM jobs WHERE account_id = ?1 AND settled = 0", [account], |r| r.get(0))?)
 }
 
+/// Forms ever owed: the negative entries of no lot. The lots' remaining
+/// forms are the balance plus these, so this much of them is held by what
+/// was owed (and has been covered since, if the balance is not below 0).
+fn owed_ever(conn: &Connection, account: &str) -> Result<i64> {
+    Ok(conn.query_row("SELECT COALESCE(-SUM(forms), 0) FROM credit_ledger WHERE account_id = ?1 AND lot_id IS NULL AND forms < 0", [account], |r| r.get(0))?)
+}
+
 /// What of lots expired by `now` may go: their remaining forms less what
-/// jobs hold (jobs hold the soonest-expiring credits first, so a job keeps
-/// what it reserved even if its lot expires while it runs).
-fn expirable(lots: &[Lot], reserved: i64, now: i64) -> i64 {
+/// jobs and debts hold (both hold the soonest-expiring credits first, so a
+/// job keeps what it reserved even if its lot expires while it runs).
+fn expirable(lots: &[Lot], held: i64, now: i64) -> i64 {
     let expired: i64 = lots.iter().filter(|l| l.remaining > 0 && l.expires_at.is_some_and(|t| t <= now)).map(|l| l.remaining).sum();
-    (expired - reserved).max(0)
+    (expired - held).max(0)
 }
 
 /// The account's credits at `now`.
@@ -148,13 +164,15 @@ pub fn credits(conn: &Connection, account: &str, now: i64) -> Result<Credits> {
             "purchase" => c.bought = sum,
             "job" => c.used = -sum,
             "expiry" => c.expired = -sum,
+            "refund" => c.refunded = -sum,
             _ => c.adjusted = sum,
         }
     }
     c.reserved = reserved_credits(conn, account)?;
-    let due = expirable(&lots(conn, account)?, c.reserved, now);
+    let due = expirable(&lots(conn, account)?, c.reserved + owed_ever(conn, account)?, now);
     c.expired += due;
     c.available = (balance - due - c.reserved).max(0);
+    c.owed = (-balance).max(0);
     Ok(c)
 }
 
@@ -193,12 +211,17 @@ pub fn add_lot(tx: &Transaction, account: &str, forms: i64, cause: Cause, now: i
     insert(tx, account, now, forms, cause, None, prices.credit_expiry(now))
 }
 
-/// Take `forms` credits from the account's lots, soonest-expiring first,
-/// one entry per lot taken from. What was taken (all of it, unless the
-/// lots hold less).
-fn draw(tx: &Transaction, account: &str, forms: i64, cause: Cause, now: i64) -> Result<i64> {
+/// Take `forms` credits from the account's lots, the lot `first` first,
+/// then soonest-expiring first, one entry per lot taken from. What the lots
+/// don't hold any more is owed: an entry of no lot. What was owed.
+fn draw(tx: &Transaction, account: &str, forms: i64, cause: Cause, now: i64, first: Option<i64>) -> Result<i64> {
+    let mut lots = lots(tx, account)?;
+    if let Some(i) = first.and_then(|f| lots.iter().position(|l| l.id == f)) {
+        let lot = lots.remove(i);
+        lots.insert(0, lot);
+    }
     let mut left = forms;
-    for lot in lots(tx, account)? {
+    for lot in lots {
         if left == 0 {
             break;
         }
@@ -209,16 +232,48 @@ fn draw(tx: &Transaction, account: &str, forms: i64, cause: Cause, now: i64) -> 
         }
     }
     if left > 0 {
-        tracing::error!(account, wanted = forms, missing = left, "the account's credits fell short");
+        owe(tx, account, left, cause, now)?;
     }
-    Ok(forms - left)
+    Ok(left)
+}
+
+/// Record `forms` owed by the account (an entry of no lot), in the audit
+/// log too.
+fn owe(tx: &Transaction, account: &str, forms: i64, cause: Cause, now: i64) -> Result<()> {
+    insert(tx, account, now, -forms, cause, None, None)?;
+    tracing::warn!(account, forms, kind = cause.kind, "the account owes forms no credit covers");
+    crate::audit::record(tx, now, Some(account), cause.actor, "credits.owed", &json!({"forms": forms, "kind": cause.kind, "purchase": cause.purchase, "job": cause.job}))?;
+    Ok(())
+}
+
+/// Take back `forms` credits added by `purchase` (its payment was refunded
+/// or disputed): what is left of its own lot first, then the account's
+/// other credits, soonest-expiring first. What was already used is owed.
+/// What was owed.
+pub fn take_back(tx: &Transaction, account: &str, purchase: &str, forms: i64, actor: &str, note: &str, now: i64) -> Result<i64> {
+    anyhow::ensure!(forms > 0, "take back forms");
+    expire_due(tx, account, now)?;
+    let lot: Option<i64> = tx.query_row("SELECT id FROM credit_ledger WHERE purchase_id = ?1 AND kind = 'purchase' AND lot_id IS NULL", [purchase], |r| r.get(0)).optional()?;
+    let cause = Cause { purchase: Some(purchase), note: Some(note), ..Cause::of("refund", actor) };
+    draw(tx, account, forms, cause, now, lot)
+}
+
+/// Give back `forms` credits taken back for `purchase` (a dispute was won),
+/// as a lot of their own that expires when the purchase's did. What is owed
+/// is covered first, as by any credits added.
+pub fn give_back(tx: &Transaction, account: &str, purchase: &str, forms: i64, actor: &str, note: &str, now: i64) -> Result<()> {
+    anyhow::ensure!(forms > 0, "give back forms");
+    let expires_at: Option<i64> =
+        tx.query_row("SELECT expires_at FROM credit_ledger WHERE purchase_id = ?1 AND kind = 'purchase' AND lot_id IS NULL", [purchase], |r| r.get(0)).optional()?.flatten();
+    insert(tx, account, now, forms, Cause { purchase: Some(purchase), note: Some(note), ..Cause::of("refund", actor) }, None, expires_at)?;
+    Ok(())
 }
 
 /// Record the expiry of credits whose lots expired by `now`, but not of
-/// what jobs hold. Forms expired now.
+/// what jobs or debts hold. Forms expired now.
 pub fn expire_due(tx: &Transaction, account: &str, now: i64) -> Result<i64> {
     let lots = lots(tx, account)?;
-    let mut left = expirable(&lots, reserved_credits(tx, account)?, now);
+    let mut left = expirable(&lots, reserved_credits(tx, account)? + owed_ever(tx, account)?, now);
     let total = left;
     // the latest-expiring first, so what jobs hold stays in the soonest
     for lot in lots.iter().rev().filter(|l| l.remaining > 0 && l.expires_at.is_some_and(|t| t <= now)) {
@@ -249,7 +304,7 @@ pub fn adjust(tx: &Transaction, account: &str, forms: i64, reason: &str, actor: 
         if -forms > available {
             return Ok(Err(format!("the account has {available} credit(s) available; an adjustment can't take {}", -forms)));
         }
-        draw(tx, account, -forms, cause, now)?;
+        draw(tx, account, -forms, cause, now, None)?;
     }
     crate::audit::record(tx, now, Some(account), actor, "credits.adjusted", &json!({"forms": forms, "reason": reason.trim()}))?;
     Ok(Ok(()))
@@ -262,18 +317,19 @@ pub struct Reservation {
     pub credits: i64,
 }
 
-/// Whether `account` may start a job of `forms` forms: within the free
-/// forms it has left and the credits it has available, free forms first.
-/// 402 Payment Required otherwise, saying how to buy.
+/// Whether `account` may start a job of `forms` forms: it owes no forms,
+/// and they are within the free forms it has left and the credits it has
+/// available, free forms first. 402 Payment Required otherwise, saying how
+/// to buy.
 pub fn admit(tx: &Transaction, account: &str, forms: i64, now: i64, prices: &Prices, cfg: &Config) -> Result<Reservation, ApiError> {
     expire_due(tx, account, now)?;
     let free = free(tx, account, prices)?;
     let credits = credits(tx, account, now)?;
-    if forms <= free.left + credits.available {
+    if credits.owed == 0 && forms <= free.left + credits.available {
         let f = forms.min(free.left);
         return Ok(Reservation { free: f, credits: forms - f });
     }
-    let short = forms - free.left - credits.available;
+    let short = credits.owed + (forms - free.left - credits.available).max(0);
     let r = &prices.rates;
     let packages = (short + r.package_forms - 1) / r.package_forms;
     let buy = json!({
@@ -285,6 +341,24 @@ pub fn admit(tx: &Transaction, account: &str, forms: i64, now: i64, prices: &Pri
         "checkout_available": crate::stripe::checkout_configured(cfg),
         "pricing": cfg.pricing_url,
     });
+    if credits.owed > 0 {
+        return Err(ApiError::new(
+            StatusCode::PAYMENT_REQUIRED,
+            Some("credits-owed"),
+            "Forms owed",
+            format!(
+                "the account owes {} form(s): credits of a refunded or disputed payment had already been used. No job starts until they are covered. \
+                 Buy {packages} package(s) of {} forms (${} each before the card fee and VAT): GET /v1/billing/quote?packages={packages} gives the price, \
+                 POST /v1/billing/checkout takes the payment; or ask the operator",
+                credits.owed,
+                r.package_forms,
+                crate::quote::format_cents(r.package_price_cents),
+            ),
+        )
+        .with("forms_requested", forms)
+        .with("credits_owed", credits.owed)
+        .with("buy", buy));
+    }
     Err(ApiError::new(
         StatusCode::PAYMENT_REQUIRED,
         Some("insufficient-credits"),
@@ -316,11 +390,13 @@ pub struct Settlement {
     pub usage_record: Option<String>,
 }
 
-/// Settle a job: of the forms it released (never more than it reserved),
-/// as many as its account has free forms left (its own reservation
-/// included) are counted as free, the rest are taken from its credits (at
-/// most what it reserved); the rest of its reservation is let go.
-/// Settling twice changes nothing.
+/// Settle a job: of the forms it released, as many as its account has free
+/// forms left (its own reservation included) are counted as free, the rest
+/// are taken from its credits: what it reserved, then what the account has
+/// available; what no credit covers is owed. A job reserves every form it
+/// may release, so that last case means its count was wrong; every form it
+/// released is counted all the same. The rest of its reservation is let
+/// go. Settling twice changes nothing.
 pub fn settle(tx: &Transaction, job_id: &str, released: i64, now: i64, prices: &Prices) -> Result<Settlement> {
     type Row = (String, String, i64, i64, i64, Option<i64>, Option<i64>, Option<i64>);
     let (account, period, requested, reserved_credits, settled, counted, free_forms, credit_forms): Row =
@@ -331,13 +407,24 @@ pub fn settle(tx: &Transaction, job_id: &str, released: i64, now: i64, prices: &
         let record = tx.query_row("SELECT id FROM usage_records WHERE job_id = ?1", [job_id], |r| r.get(0)).optional()?;
         return Ok(Settlement { forms_counted: counted.unwrap_or(0), free_forms: free_forms.unwrap_or(0), credit_forms: credit_forms.unwrap_or(0), usage_record: record });
     }
-    let forms = released.clamp(0, requested);
+    let forms = released.max(0);
+    if forms > requested {
+        tracing::error!(job = job_id, released = forms, reserved = requested, "a job released more forms than it reserved; all of them are counted");
+    }
     let used: i64 = tx.query_row("SELECT COALESCE(SUM(free_forms), 0) FROM usage_records WHERE account_id = ?1", [&account], |r| r.get(0))?;
     let others: i64 =
         tx.query_row("SELECT COALESCE(SUM(reserved_free), 0) FROM jobs WHERE account_id = ?1 AND settled = 0 AND id <> ?2", params![account, job_id], |r| r.get(0))?;
     let free = forms.min((prices.free_forms - used - others).max(0));
-    let wanted = (forms - free).min(reserved_credits);
-    let credit = if wanted > 0 { draw(tx, &account, wanted, Cause { job: Some(job_id), ..Cause::of("job", "settlement") }, now)? } else { 0 };
+    let credit = forms - free;
+    if credit > 0 {
+        let cause = Cause { job: Some(job_id), ..Cause::of("job", "settlement") };
+        // its reservation, then what is available (not what other jobs hold)
+        let covered = credit.min(reserved_credits + credits(tx, &account, now)?.available);
+        draw(tx, &account, covered, cause, now, None)?;
+        if credit > covered {
+            owe(tx, &account, credit - covered, cause, now)?;
+        }
+    }
     let mut record = None;
     if free + credit > 0 {
         let id = crate::ids::new_id("usage");
@@ -485,7 +572,7 @@ mod tests {
     #[test]
     fn the_worst_path_of_pricing_md_costs_what_it_says() {
         // PRICING.md: 74.1 CPU-seconds, gemma4:31b 5,122 in / 807 out,
-        // gpt-oss:120b 1,098 in / 1,353 out: $0.003247 in all
+        // gpt-oss:120b 1,098 in / 1,353 out: $0.003248 in all
         let uses = vec![
             ModelUse { host: "ollama.com".into(), model: "gemma4:31b".into(), requests: 9, input_tokens: 5122, output_tokens: 807 },
             ModelUse { host: "ollama.com".into(), model: "gpt-oss:120b".into(), requests: 3, input_tokens: 1098, output_tokens: 1353 },
@@ -494,7 +581,7 @@ mod tests {
         assert_eq!(v["server_microusd"], 1232);
         assert_eq!(per_model, vec![1040, 977]);
         assert_eq!(total, 3249); // each item rounded to the micro-dollar
-        // $0.35 a form is about 108 times the worst path's $0.003247
+        // $0.35 a form is about 108 times the worst path's $0.003248
         assert_eq!((prices().rates.price_per_form_microusd() as f64 / 3247.0).round(), 108.0);
         let (v, _, _) = cost(0.0, &[ModelUse { host: "h".into(), model: "unknown".into(), requests: 1, input_tokens: 10, output_tokens: 10 }], &prices());
         assert_eq!(v["models"][0]["price_known"], false);

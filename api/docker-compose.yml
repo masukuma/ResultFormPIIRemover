@@ -2,6 +2,10 @@
 # (database, uploads, job folders) and the signing key mounted read-only.
 # Build the image first (api/Dockerfile). Secrets come from the
 # environment or an .env file beside this one, never from the image.
+# They are listed without a value: each is passed on when it is set and
+# left unset otherwise, never set to "" (the server treats an empty one as
+# unset too, and refuses to start with STRIPE_SECRET_KEY but no
+# STRIPE_WEBHOOK_SECRET).
 services:
   api:
     image: rfpii-api
@@ -10,13 +14,13 @@ services:
       BIND: 0.0.0.0:8080
       PUBLIC_BASE_URL: https://rfpii.example.co.ke
       SIGN_KEY: /keys/signing_key.pem
-      RFPII_SIGN_PASSWORD: ${RFPII_SIGN_PASSWORD}
-      OLLAMA_API_KEY: ${OLLAMA_API_KEY}
       TRUST_FORWARDED_FOR: "true"
-      METRICS_TOKEN: ${METRICS_TOKEN}
-      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
-      STRIPE_TAX_RATE_ID: ${STRIPE_TAX_RATE_ID:-}
-      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      RFPII_SIGN_PASSWORD:
+      OLLAMA_API_KEY:
+      METRICS_TOKEN:
+      STRIPE_SECRET_KEY:
+      STRIPE_TAX_RATE_ID:
+      STRIPE_WEBHOOK_SECRET:
     volumes:
       - rfpii-data:/data
       - ./keys:/keys:ro
