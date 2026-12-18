@@ -1,0 +1,103 @@
+{
+ "schema": "rfpii/nn-registry/1",
+ "rule": "every version is added, none removed; a version's stage only moves by the gate (NEURAL.md \u00a77)",
+ "models": [
+  {
+   "model": "M1",
+   "name": "M1 page classifier",
+   "version": "S_0",
+   "stage": "A",
+   "round": 0,
+   "onnx": {
+    "file": "m1.onnx",
+    "sha256": "685275b6453841217bac0ed49e0f0c40ba7a23921261fe0b7b1f4f02d7180e8a",
+    "bytes": 2363508,
+    "opset": 17,
+    "parity": {
+     "max_abs_diff": 4.76837158203125e-06,
+     "same_answers": true,
+     "inputs": 18
+    }
+   },
+   "kept_at": "project cloud instance:/home/user/nn-data/work/m3/s0/m1.onnx",
+   "created": "2026-12-18T18:48:01+00:00",
+   "recipe": "nn/recipes/m1.json",
+   "seed": 30301,
+   "commit": "9b831382c2e2f77673e3b689bdc6ccc747319ff2+changes",
+   "versions": {
+    "python": "3.13.18",
+    "torch": "2.16.0+cu132",
+    "numpy": "2.5.3",
+    "opencv": "5.1.0",
+    "onnx": "1.24.0",
+    "onnxruntime": "1.29.0"
+   },
+   "params": 587754,
+   "data": {
+    "train_pages": 3468,
+    "val_pages": 377,
+    "by_source": {
+     "synthetic": 1562,
+     "teacher": 1906
+    },
+    "data_list_sha256": "48ba7edbe90bd7f40a6b532c5338c5e434e59cc88633e755af9c8e0bf9dc9dcc",
+    "real_forms": true
+   },
+   "card": "nn/cards/m1-s0.md"
+  },
+  {
+   "model": "M2",
+   "name": "M2 field detector",
+   "version": "S_0",
+   "stage": "A",
+   "round": 0,
+   "onnx": {
+    "file": "m2.onnx",
+    "sha256": "777de1cd94941263273044f0bbf32ea9efdca06927abc756cd28665def068474",
+    "bytes": 4611525,
+    "opset": 17,
+    "parity": {
+     "max_abs_diff": 0.0003204345703125,
+     "same_answers": true,
+     "inputs": 18
+    }
+   },
+   "kept_at": "project cloud instance:/home/user/nn-data/work/m3/s0/m2.onnx",
+   "created": "2026-12-18T19:47:18+00:00",
+   "recipe": "nn/recipes/m2.json",
+   "seed": 30302,
+   "commit": "2834742d2ae005917b3bb25df9e0730a188b577f",
+   "versions": {
+    "python": "3.13.18",
+    "torch": "2.16.0+cu132",
+    "numpy": "2.5.3",
+    "opencv": "5.1.0",
+    "onnx": "1.24.0",
+    "onnxruntime": "1.29.0"
+   },
+   "params": 1151229,
+   "data": {
+    "train_pages": 3468,
+    "val_pages": 377,
+    "by_source": {
+     "synthetic": 1562,
+     "teacher": 1906
+    },
+    "data_list_sha256": "48ba7edbe90bd7f40a6b532c5338c5e434e59cc88633e755af9c8e0bf9dc9dcc",
+    "real_forms": true
+   },
+   "card": "nn/cards/m2-s0.md",
+   "thresholds": [
+    0.3,
+    0.35,
+    0.4,
+    0.35,
+    0.45,
+    0.3,
+    0.55,
+    0.4,
+    0.3
+   ]
+  }
+ ]
+}

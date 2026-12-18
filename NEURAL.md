@@ -5,8 +5,10 @@ does the redaction, and how that network is brought, round by round, to
 give the same results the current pipeline gives, then better ones: by
 weight-space programming (a local language model reading and writing the
 network's weights directly, §5) where it works, and by training where it
-doesn't. This is a design; its first two milestones, the data and the
-weight-space tools with their first test, are built (§12, "Where it stands").
+doesn't. This is a design; its first three milestones, the data, the
+weight-space tools with their first test, and M1 and M2 in the pipeline's
+shadow with the first disagreement report, are built (§12, "Where it
+stands").
 
 ## 0. Why, and what "the same results" means
 
@@ -363,8 +365,67 @@ the leak check says, whether a stamp's ring is intact. No person settles
 the rest (the owner's decision): it is flagged, listed in the round's
 report by kind and page, and shown read-only in the local viewer
 (nn/README.md). Nothing goes to a cloud model; the vision review is not a
-judge here, since the network is meant to replace it. How flagged
-disagreements count against a stage's gate is for milestone 3 to set.
+judge here, since the network is meant to replace it.
+
+The rules, as milestone 3 applies them (`rfpii_nn/disagree.py`): a student
+field box at least a fifth inside a region the template protects is not a
+field (the protected-region gate would refuse any mask there); one at least
+half inside a protected stamp is the stamp's own print (the stamp rule
+decides what is hidden across a stamp); a student field box over nothing
+blacked is read as the leak check reads a column, on the published page
+(dark ink, less the template's print where the alignment puts it, less the
+blacked blocks): a number with 5 written characters or more in a row
+showing (8 for a phone number), or a signature with more than a stray mark
+of ink, is a possible leak and flagged, anything less is settled; a
+teacher field with no writing under it on the original is settled for the
+student; M1's printing or turn against the template the teacher aligned is
+settled for the teacher, as the alignment passed its gate; a stamp the
+teacher doesn't protect is settled while no blacked block crosses its ring,
+and the IEBC logo in the protected header is settled as the teacher's; a
+field both see whose student box, grown by a block, covers every block the
+teacher blacked in it differs only in extent, and is settled.
+
+**How flagged disagreements count against a gate** (proposed by milestone
+3; `disagree.gate`). A flagged disagreement is one no rule settled, and no
+one will, so a gate counts every one against the student, as the error that
+would do the most harm at the stage it guards:
+
+- **kind 1, from stage B** (the student's boxes are added as masks): a
+  false find, a mask with nothing to hide under it. Flagged kind-1 boxes
+  must be under 0.5% of the student's field boxes on the shadow sample, and
+  on no page may the blocks they would black (each box whole, an upper
+  bound) exceed §0's margin of 5% more blacked blocks. A kind-1 box the
+  results-region or stamp rule settled against the student is never masked
+  (stage B drops any box the protected-region gate would refuse) and is
+  reported as collateral;
+- **kind 3, from stage D** (M1 classifies held pages): a wrong page class,
+  turn, stamp or region, under 0.5% of pages;
+- **kinds 2 and 4, at stage E** (a miss is a leak): misses. The
+  same-results test asks for teacher-mask recall 1.0, so none may be
+  flagged; they don't count before E, since B to D can only add;
+- **at every stage**, the share of fields with a flagged disagreement of a
+  kind the stage counts must be under 0.5%, §6's stopping rule, and no
+  higher than the previous round's on the same pages.
+
+Why pessimistic: without reviewers a flag can never be cleared, so counting
+it in the student's favour would let an unexamined error through, while
+counting it against the student only delays a promotion. A student is
+expected to earn its stage by leaving fewer flags, round after round, not
+by having its flags read kindly. Why by kind and stage: each stage can only
+go wrong in its own way (B to D only add masks, so their risk is masking
+too much; E can hide less, so its risk is a miss), and counting a kind
+where it can't do harm would block safe stages for nothing. Why 0.5%: it is
+§6's stopping rule and the leak rate bounded today (§6.2); a student need
+not do better than the teacher is held to. In round 0 the per-page margin
+is what binds (§12, milestone 3).
+
+**Kind-1 pages are reported apart from any gate.** Each is a possible leak
+in today's published output, found by the student and not settled by a
+rule: the round's report lists them for the owner, at every stage including
+A, as an incident to look into (HARNESS.md), not a promotion question. A
+page found to leak is redacted again with the student's box as a spot mask
+(`redact --spot-masks`), as a reviewer's find is, and handled as HARNESS.md
+says for a single leak (remediation, and an incident once released).
 
 ### 6.4 Training, locally
 
@@ -402,6 +463,15 @@ either tested and dismissed or fixed.
 | **C. Local reviewer** | replaces the cloud review in `--vlm-audit` and the job's QA (find, then check, on crops): no model calls, no transfers abroad | no: the review only adds masks; the job's leak-rate sample stays |
 | **D. Held pages** | classifies held pages (M1) and locates their fields (M2), locally; such pages publish only through every gate and are always reviewed | no: they were held |
 | **E. Primary reader** | M1 picks the form, M2 places the fields, M3 gives the ink, M4 the characters; templates and OCR become checks against it | yes: from here a student miss is a leak, so this stage needs the strictest gate (teacher-mask recall 1.0 over at least 5,000 pages, and a full round of live sampling) |
+
+Each gate also counts the round's flagged disagreements against the
+student, as §6.3 sets out (milestone 3's rule): from B, flagged kind-1
+boxes as false finds (under 0.5% of the student's field boxes, and within
+§0's 5% margin on every page); from D, flagged page classes, turns, stamps
+and regions (under 0.5% of pages); at E, every flagged miss (kinds 2 and 4),
+of which there may be none; and at every stage, flagged disagreements of
+the kinds it counts under 0.5% of fields and no more than the round
+before.
 
 Stages B to D are safe by construction: they can only hide more, or touch
 pages that were held anyway. Stage C alone removes the transfers abroad
@@ -608,7 +678,9 @@ per county) and the IEBC portal, each file in the provenance file beside
 them (§3). Run `rfpii dataset build` over each published run, then
 `gold.py plan` and `make-synthetic` (nn/README.md). No person labels the gold set (§6.1).
 Layout C pages published before the template's fix (above) are relabelled
-by running them again.
+by running them again. (Milestone 3 built the teacher datasets and the
+reference set from the Forms 34A of 2022; the 2013 originals and the 2022
+Forms 34B had been lost with a container reset by then.)
 
 ### Milestone 2: the weight-space tools and the rule stem
 
@@ -830,6 +902,171 @@ that failed before the fix):
 Not done: a mount namespace, seccomp and limits on processes and CPU for
 the kernel; the scores re-run on the real pages under the new test (the
 verdicts follow from the IoUs kept, above).
+
+### Milestone 3: M1 and M2 in the pipeline's shadow (stage A, round 0)
+
+Built (18 December 2026), as nn/README.md describes ("Milestone 3"):
+
+- **The corpus sample** (`rfpii_nn.corpus`): a sample stratified by county
+  and constituency from the zips' member names alone (a KIEMS file name
+  carries the polling station's code), and its extraction, which treats
+  the zips as untrusted (every member name checked; owner-only files,
+  opened without following links).
+- **M1 and M2 at reduced size** (`models.py`, `pre.py`, `cache.py`,
+  `train.py`, `recipes/`), trained on the CPU from the teacher's labels
+  and synthetic pages, exported to ONNX and checked against PyTorch; a
+  run records its recipe, seed, commit, library versions and data list,
+  and a checkpoint every 10 minutes lets it go on after a restart to the
+  same weights.
+- **The registry and the model cards** (`nn/registry.json`, `nn/cards/`):
+  each version, its stage, its ONNX file's SHA-256 and where it is kept;
+  the weights are not in the repository.
+- **The shadow** (`shadow.py`): M1 and M2 with ONNX Runtime beside the
+  teacher, in Python. The Rust loader (`rust/src/nn.rs`) was not built:
+  stage A asks nothing of `rfpii` itself, and the loader belongs with
+  stage B, where its pre-processing must match `pre.py` byte for byte (a
+  golden-vector test, §4).
+- **The disagreement report** (`disagree.py`): every disagreement on the
+  teacher's published pages by the kinds of §6.3, settled by the rules
+  where they can (§6.3 lists them) and flagged otherwise, ranked kind 1
+  first; and the gate rule it proposes (§6.3, §7). The viewer shows a
+  report's flags (`view --report`).
+- **The gold-set scores** (`score.py`) of §6.2 that apply to M1 and M2,
+  for the student and for the teacher.
+- **Resuming after a restart** (`resume.py`): the machine restarted during
+  the teacher's first run; every document already written was checked
+  whole (manifest, PDF, ledger) and the run went on with `redact
+  --resume`.
+
+**The data.** The 2013 originals and the 2022 Forms 34B this document
+counted on (§3; milestone 1's "what remains") were lost with a container
+reset before this milestone, so the teacher datasets and the reference set
+come from the Forms 34A of 2022 alone: the owner's Dropbox archive, 48
+county zips holding 46,172 KIEMS PDFs (49 county codes by station code,
+292 constituencies, 46,147 polling stations). Two disjoint samples, one
+page per station:
+
+| | pages | per county | used for |
+|---|---|---|---|
+| A | 3,000 | at least 20 (median 57, at most 182), all 292 constituencies | the teacher dataset, the reference set, training, the shadow |
+| B | 4,000 | the rest in proportion (7 to 267; the smallest county had 27 stations), all 292 constituencies | the shadow only: larger than the training sample, as §11.3 asks |
+
+Why these sizes: the teacher T0 (`rfpii redact` at a1fd574, the binary
+copied aside and checked by its SHA-256, without cloud review or
+`--orient`) reads half a page a second on the 4 cores, so 7,000 pages took
+about 4 hours of the budget; 3,000 give about 1,900 labelled real pages to
+train on, which a small M1 and M2 can use in an hour and a half on the
+CPU; and 4,000 more pages the student never saw make the shadow sample
+larger than the training sample (7,000 pages against 3,000), with every
+constituency in both. T0 held 529 of A
+(17.6%) and 667 of B (16.7%). The datasets are compact: real pages as the
+KIEMS JPEG they came in (1,654 x 2,340), the training cache at 1,280 px;
+all of it, with the runs, 6.6 GB outside the repository, owner-only. The
+extracted PDFs were deleted once labelled; the zips stay.
+
+The gold set (plan version 1): 300 reference pages drawn from A by stratum
+(247 the teacher published, 53 it held; the teacher's labels, agreement
+only) and 300 synthetic pages (seeds 1,000,000,000 to 1,000,000,299, all
+printings, photos and scans as they come), never trained on: every
+training reader goes through `gold.Exclusion`.
+
+**The student S_0.** Trained from scratch on 3,468 pages (1,906 real pages
+T0 published, from A's training constituencies, less the reference set;
+1,562 synthetic pages, seeds 0 to 1,999, all four printings), validated
+on 377:
+
+| | M1, page classifier | M2, field detector |
+|---|---|---|
+| size | 0.59 M parameters, 2.4 MB as ONNX | 1.15 M parameters, 4.6 MB as ONNX |
+| input | 384 px square | 768 px on the long side, stood up by M1 |
+| training | 1,300 steps, 27.5 minutes | 4,335 steps, 58 minutes |
+| ONNX against PyTorch | largest difference 4.8e-6; same answers | 3.2e-4; same boxes |
+
+**Scores on the gold set** (§6.2; fields at IoU 0.3, recall with
+precision in brackets; T0's on the 197 synthetic pages it published, S_0's
+on the same pages):
+
+| | T0 | S_0 | target |
+|---|---|---|---|
+| signatures | 0.940 (0.786) | 0.920 (0.908) | ≥ T0 |
+| ID numbers | 0.785 (0.728) | 0.963 (0.954) | ≥ T0 and ≥ 0.99 |
+| phone numbers | 0.957 (0.796) | 0.957 (0.972) | ≥ T0 and ≥ 0.99 |
+| the same on the 46 Form 34A pages T0 published: signature, ID, phone | 0.838, 0.863, 0.919 | 0.912, 0.978, 0.903 | |
+| S_0 on all 300 pages, held ones included: signature, ID, phone | | 0.929, 0.965, 0.956 | |
+| page class and turn, all 300 pages (a form T0 held counts as wrong) | 0.723 | 0.960 | ≥ 0.995 |
+| collateral: names touched by a mask, of 785 on T0's published pages | 2 | 11 | ≤ T0 |
+| collateral: results regions touched, of 483 | 0 | 0 | ≤ T0 |
+| reference set (247 real pages T0 published), S_0 against T0's labels: signature, ID, phone | (reference) | 0.729, 0.878, 0.858 (precision 0.928, 0.953, 0.941) | |
+| reference set: printing and turn as T0 aligned them | (reference) | 247 of 247 | |
+| time per page, 4 cores (throughput) | 1.95 s | 0.030 s (one core: 0.119 s a page, median, M1 24 ms and M2 72 ms of it) | < 2 s for all four models |
+| repeatability, 500 pages read again | | identical | identical |
+
+On the synthetic gold set S_0 places IDs and phones more tightly and finds
+IDs far better than T0 (whose number boxes are its hidden characters, a
+block at a time). That set is drawn by the generator that drew 1,562 of
+S_0's training pages, from other seeds, so it favours the student; on real
+pages S_0 finds about four in five of the teacher's fields. M1's 12 errors
+on the gold set are all on Form 34B results pages (12 of the 13 there),
+rare among the synthetic training pages; it got every form's turn right.
+S_0 meets §6.2's targets for time and repeatability and none of the
+others: it stays at A.
+
+**The shadow** ran S_0 on all 7,000 pages of A and B (3.5 minutes) and
+`disagree` compared it with T0 on the 5,804 pages T0 published:
+
+| kind (§6.3) | all | settled, by rule | flagged |
+|---|---|---|---|
+| 1: the student boxes a field the teacher didn't mask | 251 | 19 (no writing by the leak check 14, on a stamp 4, on a results region 1) | 232 (signatures 225, IDs 4, phones 3) |
+| 2: the teacher masked a field the student misses | 10,806 | 2,167 (no writing under the teacher's field) | 8,639 (signatures 5,538, IDs 1,554, phones 1,547) |
+| 3: stamps, regions, page class and turn | 1,999 | 1,564 (stamp ring intact 1,217, the IEBC logo in the protected header 315, results regions 29, turn by the alignment 3) | 435 (stamps missed 411, stamps extra 22, regions extra 2) |
+| 4: extent and class | 5,682 | 1,896 (extent: the student's box covers every teacher block) | 3,786 (extent 2,550, a box over another field's mask 980, class 256) |
+
+S_0 found 66,889 of T0's 82,397 fields (0.81) and the same share on the
+pages it trained on, the pages it didn't, and those of the constituencies
+held out for validation and test (0.81, 0.81, 0.80): what it misses, it
+misses for want of skill, not of data it had seen. Its field boxes hold
+84% of the blocks T0 blacked, all of them on 196 pages. M1 named T0's
+printing on every published page. On the 1,196 held pages S_0 boxes
+16,061 fields (all but 2 pages): what stage D would work from.
+
+**Kind-1 pages.** 227 of the 5,804 published pages carry a kind-1
+disagreement, 213 an unsettled one: each a field S_0 boxes over writing
+that T0 published unmasked. All are in published output (held pages
+publish nothing; S_0's boxes on them are counted apart). On 197 of them it
+is in the comments box, where the rules can't tell a signature from
+comment writing (the comments stay readable by design); on 16 it is in the
+agents table or on the officers' signature lines, on 11 of these over a
+cell T0 read as empty: the faint writing milestone 1 found T0 publishing
+whole.
+S_0's scores on these boxes sit just above its thresholds (median 0.34).
+They are listed, by page and station, only in the local report, for the
+owner to look at in the viewer.
+
+**The gate, applied.** Under the rule proposed in §6.3, S_0 would pass
+neither B nor anything after: its flagged kind-1 boxes are 0.32% of its
+field boxes (under 0.5%) and the kinds B counts are 0.28% of fields, but
+on 211 pages, nearly all of the 213 with one, they would black more than
+§0's 5% more blocks (T0 blacks about 900 blocks a page, and a flagged
+box, counted whole, adds 160 on average); D adds flagged stamps and
+regions on 7.5% of pages; E counts 12,425 flagged misses and 15% of
+fields. The margin is
+what binds a student whose finds are mostly the comments box's writing.
+
+**What it means.** The tools for a round now run end to end on the real
+corpus with no cloud model and no person in the loop, and the rules settle
+three disagreements in ten. A small student trained in an hour and a half
+of CPU already agrees with the teacher on the page (the printing on every
+published page, the turn on all but 3) and finds most fields, but misses one in five of
+the teacher's: round 1 needs more real pages, M2 at a larger size (§2's
+1,280 px) or longer training, and synthetic results pages for M1. The
+comments box needs a rule or a class of its own, or its kind-1 flags will
+keep binding the gate.
+
+**Not done.** The Rust loader (above); the reading of §5 for the model
+cards (no promotion was asked); any person's look at the flagged
+disagreements, and so whether any of the 16 kind-1 pages outside the
+comments box leaks (the owner's, in the viewer); M1 and M2 at full size;
+the 2013 and Form 34B data, which would have to be fetched again.
 
 ## 13. Open decisions
 

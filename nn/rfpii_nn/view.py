@@ -4,6 +4,7 @@ pan, next and previous, filters by class and flag.
 
     python3 -m rfpii_nn.view --gold nn/data/gold          # the gold set's pages
     python3 -m rfpii_nn.view --dataset nn/data/synth      # a whole dataset
+    python3 -m rfpii_nn.view --dataset nn/data/teacher --report REPORT/disagreements.jsonl   # with a round's flags
 
 It serves on 127.0.0.1 only, and only the pages it was given: the gold
 plan's (its reference pages and its synthetic gold set) or one dataset's.
@@ -32,11 +33,33 @@ CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' b
 
 
 class Pages:
-    """The pages the viewer may show: (dataset, index entry) pairs."""
+    """The pages the viewer may show: (dataset, index entry) pairs; and the
+    flagged disagreements of a round's report, by page, if one is given."""
 
-    def __init__(self, items, title):
+    def __init__(self, items, title, flags=None):
         self.items = items
         self.title = title
+        self.flags = flags or {}
+
+    def flags_of(self, ds, e):
+        return self.flags.get("%s:%s" % (os.path.basename(ds.path.rstrip("/")), e["id"]), [])
+
+    def with_report(self, path):
+        """The flagged (unsettled) disagreements of `disagree`'s report, as
+        each page's `flags`: kind, what it is, and the box it is about."""
+        flags = {}
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                d = json.loads(line)
+                if d.get("settled"):
+                    continue
+                box = d.get("student_box") or d.get("teacher_box")
+                note = "%s%s" % (d.get("type", ""), (" " + d["cls"]) if d.get("cls") else "")
+                flags.setdefault(d["page"], []).append({"kind": "kind %s" % d.get("kind"), "note": note, "box": box})
+        self.flags = flags
+        return self
 
     @classmethod
     def from_dataset(cls, path):
@@ -70,7 +93,7 @@ class Pages:
         for i, (ds, e) in enumerate(self.items):
             out.append({"n": i, "id": e["id"], "dataset": ds.kind, "kind": e.get("kind"), "template": e.get("template"),
                         "split": e.get("split"), "held": bool(e.get("held")), "classes": e.get("classes") or {},
-                        "leaks": e.get("leaks", 0), "flags": e.get("flags", 0), "has_mask": bool(e.get("mask"))})
+                        "leaks": e.get("leaks", 0), "flags": len(self.flags_of(ds, e)) or e.get("flags", 0), "has_mask": bool(e.get("mask"))})
         return out
 
 
@@ -128,7 +151,11 @@ def make_handler(pages, port_holder):
             ds, e = pages.items[n]
             try:
                 if what == "labels":
-                    return self._send(200, json.dumps(ds.labels(e)))
+                    lab = ds.labels(e)
+                    fl = pages.flags_of(ds, e)
+                    if fl:
+                        lab["flags"] = (lab.get("flags") or []) + fl
+                    return self._send(200, json.dumps(lab))
                 f = ds.image_path(e) if what == "image" else ds.mask_path(e)
                 if f is None:
                     return self._refuse(404, "no mask")
@@ -163,8 +190,11 @@ def main(argv=None):
     g.add_argument("--gold", help="a gold folder (its plan.json)")
     g.add_argument("--dataset", help="a dataset folder")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--report", help="a round's disagreements.jsonl (rfpii_nn.disagree): its flags, read-only")
     args = ap.parse_args(argv)
     pages = Pages.from_gold(args.gold) if args.gold else Pages.from_dataset(args.dataset)
+    if args.report:
+        pages.with_report(args.report)
     srv = serve(pages, args.port)
     print("%s: %d pages at http://127.0.0.1:%d/ (Ctrl-C to stop)" % (pages.title, len(pages.items), srv.server_address[1]))
     try:

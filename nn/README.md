@@ -6,7 +6,11 @@ on and never trained on, and a read-only viewer to look at both. And
 milestone 2: M3's rule stem, the weight-space programming tools (printer,
 probe, try, diff, a sandbox and a session driver for a local language
 model), and the stem trained by gradient descent as a baseline
-([below](#milestone-2-the-rule-stem-and-weight-space-programming)).
+([below](#milestone-2-the-rule-stem-and-weight-space-programming)). And
+milestone 3: M1 and M2 trained small on the CPU (student S_0), exported to
+ONNX, run in the shadow of the pipeline on the real corpus (stage A), and
+the first disagreement report
+([below](#milestone-3-m1-and-m2-stage-a)).
 
 What is here:
 
@@ -26,13 +30,17 @@ What is here:
 | `rfpii_nn/session.py` | a weight-space session with the local language model (or a stub) |
 | `rfpii_nn/stem_hand.py`, `stem_train.py` | the stem written by hand from the rules; trained by gradient descent |
 | `stems/` | the three stems' weights (`written.npz` by the local model, `hand.npz`, `trained.npz`; 8–11 kB each), their scores (`scores.json`; `scores-synthetic.json`, the synthetic pages made again and re-scored under the current test) and the session's summary (`session.json`) |
+| `rfpii_nn/corpus.py`, `cache.py`, `models.py`, `pre.py`, `train.py` | milestone 3: sample and extract the corpus safely; the page cache; M1 and M2; training and ONNX export |
+| `rfpii_nn/shadow.py`, `disagree.py`, `score.py`, `registry.py` | the stage A shadow; the disagreement report and the gate; the gold-set scores; the model registry |
+| `run.py`, `recipes/`, `cards/`, `registry.json` | the isolated runner (`python3 -I nn/run.py rfpii_nn.MODULE`); the training recipes; the model cards; every model version and its stage (weights are not in the repository) |
 | `tests/` | `python3 -m pytest -q` (in `nn/`); or `python3 -m unittest discover -s nn/tests -t nn` from the root |
 
 Python, milestone 1: the standard library, numpy and Pillow; nothing else,
 and nothing fetched from the network. Milestone 2 adds PyTorch (CPU),
 `onnx` and `onnxruntime` (for the stem; the tests that need them skip
 without them) and `llama-cpp-python` (for a session with the local model;
-the tests use a stub).
+the tests use a stub). Milestone 3 adds OpenCV's Python module (`cv2`) for
+reading and resizing pages.
 
 ## Quick start
 
@@ -467,6 +475,187 @@ NEURAL.md §12 ("Milestone 2"): with Qwen3.5-4B on this CPU, a session ran
 marks every pixel; the stem written by hand passes the test (IoU 0.58 for
 stamp ink, 0.99 for dark ink and rules); the trained one, after 39
 minutes, does not (no stamp ink; 0.85 and 0.81).
+
+## Milestone 3: M1 and M2, stage A
+
+NEURAL.md §11.3 and round 0 of §6: the teacher T0 frozen and scored on the
+gold set, M1 (page classifier) and M2 (field detector) trained small on the
+CPU from the teacher's labels and synthetic pages (student S_0), exported
+to ONNX, run in the shadow of the pipeline on the corpus, and the first
+disagreement report. What it reached is in NEURAL.md §12 ("Milestone 3").
+
+| | |
+|---|---|
+| `nn/run.py` | runs an `rfpii_nn` module in isolated mode (`python3 -I nn/run.py rfpii_nn.X ...`): the current folder, `PYTHONPATH` and the user's site-packages stay off the import path, so nothing planted beside the data is imported |
+| `rfpii_nn/corpus.py` | a stratified sample of a folder of county zips of KIEMS PDFs, and its safe extraction |
+| `rfpii_nn/cache.py` | a compact page cache: each page upright, at most 1,280 px, as JPEG, with M1's and M2's targets |
+| `rfpii_nn/pre.py` | M1's and M2's pre-processing, defined once (§4) |
+| `rfpii_nn/models.py` | M1 and M2 (PyTorch), M2's training targets and its decoding (numpy, shared with ONNX) |
+| `rfpii_nn/train.py` | the training recipes, ONNX export and the Python-against-ONNX check |
+| `recipes/m1.json`, `recipes/m2.json` | the recipes' configs, each with its seed |
+| `rfpii_nn/shadow.py` | stage A: M1 and M2 with ONNX Runtime over the pages the teacher read; repeatability |
+| `rfpii_nn/disagree.py` | the disagreement report (§6.3): kinds, the rules that settle, flags, and the gate rule |
+| `rfpii_nn/score.py` | the measures of §6.2 that apply to M1 and M2, for the student and the teacher, on the gold set |
+| `registry.json`, `cards/` | every model version, its stage, its ONNX file's SHA-256 and where it is kept; a model card each (`rfpii_nn.registry add`, `check`) |
+| `rfpii_nn/resume.py` | after a restart, before `redact --resume`: keeps only the documents a teacher run wrote whole |
+
+The weights are not committed (`*.onnx`, `*.pt` stay with the run); the
+registry names their SHA-256 and where they live.
+
+### A round 0, step by step
+
+Every command that reads real pages runs with `python3 -I` (through
+`nn/run.py`), with the paths as arguments, from a folder that is neither
+the data's nor the code's. `W` is an owner-only work folder outside the
+repository (`chmod 700`); every file below it is personal data or derived
+from it, and stays there.
+
+```sh
+B=rust/target/release/rfpii          # the teacher T0: copy the binary aside, so it stays frozen
+R="python3 -I nn/run.py"
+
+# 1. the sample: by county (each at least 20 pages, the rest in proportion), then by constituency in turn
+$R rfpii_nn.corpus sample --zips CORPUS/form34a --out $W/sample-a.jsonl --count 3000
+$R rfpii_nn.corpus extract --zips CORPUS/form34a --list $W/sample-a.jsonl --out $W/src-a --done $W/sample-a.done.jsonl
+$R rfpii_nn.corpus sample --zips CORPUS/form34a --out $W/sample-b.jsonl --count 4000 --skip $W/sample-a.jsonl   # disjoint, for the shadow
+
+# 2. the teacher over it (no cloud review, no --orient), and its labels
+$B redact $W/src-a --templates templates --out $W/run-a/public --review $W/run-a/review --no-pdf-signature
+#    after a restart: keep only documents written whole, then go on (exit 2 means some were held)
+$R rfpii_nn.resume --run $W/run-a --sources $W/src-a --done $W/sample-a.done.jsonl --apply
+$B redact $W/src-a --templates templates --out $W/run-a/public --review $W/run-a/review --no-pdf-signature --resume
+$R rfpii_nn.resume --run $W/run-a --expected 3000
+$B dataset build $W/run-a/public --originals $W/src-a --review $W/run-a/review --out $W/teacher-a
+#    and the same over sample B (extracted to $W/src-b), for the shadow: $W/run-b, $W/teacher-b
+
+# 3. the gold set: the reference set from the teacher's pages, the synthetic gold set
+$R rfpii_nn.gold plan --gold $W/gold --reference $W/teacher-a
+$R rfpii_nn.gold make-synthetic --gold $W/gold --rfpii $B
+
+# 4. synthetic training pages (seeds far below the gold range) and the page cache
+$B dataset synth --out $W/synth-train --count 2000 --seed 0 --max-side 1280
+$R rfpii_nn.cache --dataset $W/teacher-a --dataset $W/synth-train --out $W/cache-train
+
+# 5. train S_0 (every reader goes through the gold set's exclusion), export, check the export
+$R rfpii_nn.train m1 --cache $W/cache-train --gold $W/gold --recipe nn/recipes/m1.json --out $W/s0
+$R rfpii_nn.train m2 --cache $W/cache-train --gold $W/gold --recipe nn/recipes/m2.json --out $W/s0
+$R rfpii_nn.train export --run $W/s0 --check-cache $W/cache-train
+
+# 6. T0 on the synthetic gold set
+$B redact $W/gold/synthetic/pages --templates templates --out $W/t0-gold-run/public --review $W/t0-gold-run/review --no-pdf-signature
+$B dataset build $W/t0-gold-run/public --originals $W/gold/synthetic/pages --review $W/t0-gold-run/review --out $W/t0-gold
+
+# 7. the shadow: S_0 beside the teacher on both samples, and on the synthetic gold set; repeatability
+$R rfpii_nn.shadow --models $W/s0 --dataset $W/teacher-a --dataset $W/teacher-b --out $W/shadow.jsonl
+$R rfpii_nn.shadow --models $W/s0 --dataset $W/gold/synthetic --out $W/shadow-gold.jsonl
+$R rfpii_nn.shadow --models $W/s0 --dataset $W/teacher-a --dataset $W/teacher-b --only $W/shadow.jsonl --limit 500 --out $W/again.jsonl
+$R rfpii_nn.shadow --compare $W/shadow.jsonl $W/again.jsonl
+
+# 8. the disagreement report, and the scores on the gold set
+$R rfpii_nn.disagree --shadow $W/shadow.jsonl --dataset $W/teacher-a --dataset $W/teacher-b \
+    --manifests $W/run-a/public --manifests $W/run-b/public --templates templates --models $W/s0 \
+    --trained $W/s0/m2_data_list.txt --out $W/report
+$R rfpii_nn.score --gold $W/gold --models $W/s0 --student-synthetic $W/shadow-gold.jsonl \
+    --teacher-synthetic $W/t0-gold --t0-manifests $W/t0-gold-run/public --student-reference $W/shadow.jsonl --out $W/scores.json
+
+# 9. look at the flagged disagreements, read-only
+python3 -I nn/run.py rfpii_nn.view --dataset $W/teacher-a --report $W/report/disagreements.jsonl
+
+# 10. register the models (stage A), and check later that a run's ONNX files are the registered ones
+$R rfpii_nn.registry add --run $W/s0 --version S_0 --stage A --round 0 --where "HOST:$W/s0"
+$R rfpii_nn.registry check --run $W/s0
+```
+
+Step 2 takes hours (the teacher reads about half a page a second on four
+cores: 7,000 pages, about 4 hours), step 5 an hour and a half, the rest
+minutes. Once a sample's teacher dataset is built and checked, its
+extracted PDFs can go; the zips stay.
+
+### Restarts
+
+The machine can restart under a long step. The teacher's runs go on with
+`redact --resume`, which keeps a document whose PDF and manifest exist from
+a run with the same settings; `rfpii_nn.resume` first removes any it did
+not write whole (a manifest cut off, a PDF that isn't the manifest's, a
+pair missing from the ledger), drops a ledger line cut off, and removes the
+review folder, since `--resume` redoes every held document. Training saves
+a checkpoint every `checkpoint_minutes` (10) and, started again with the
+same recipe and data list, goes on from it to the same weights. Every
+other step takes minutes and is redone whole.
+
+### The corpus sample
+
+`corpus sample` reads only the zips' member names. A KIEMS file name gives
+the polling station's code, whose first six digits are the county and
+constituency, so the sample is stratified without opening a page: every
+county gets `--min-county` pages (or all it has), the rest go in proportion
+to its size, and inside a county the constituencies take turns, each pick
+ranked by a fixed hash of the file name; a station transmitted twice counts
+once. `--skip` leaves out an earlier sample's files and stations. The list
+is per-page data: it stays in the work folder.
+
+`corpus extract` treats the zips as untrusted: it writes into a new or
+empty folder, as `COUNTY/FILE`, owner-only (folders 0700, files 0600,
+opened without following links), and refuses a member whose name is
+absolute, climbs out (`..`), has a backslash or a drive, is a folder, a
+link or a device, is encrypted, is not a KIEMS file name, is larger than
+32 MB or compressed more than 200 to 1, or turns out larger than it said.
+
+### M1 and M2 at reduced size
+
+| | M1, page classifier | M2, field detector |
+|---|---|---|
+| backbone | MobileNetV3-Small's blocks at width 0.75 (inverted residuals, squeeze-and-excitation, hard-swish) | five stages of 3x3 convolutions (strides 2 to 32; residual blocks from stride 8), a feature pyramid down to stride 4, separable convolutions there |
+| programmable parts (§2) | a 128-feature bottleneck and three linear heads: printing (`models.PRINTINGS`, 8 printings and "none"), turn (0, 90, 180, 270), kind (form, blank, not a form) | each class's final 1x1 convolution (`hm_out`), its score threshold (chosen on the validation pages, best F1 at IoU 0.3), the box-fusion rule (`models.decode`: 3x3 peaks, per-class suppression at IoU 0.5) |
+| input | the page, 384 px on its long side, at the top left of a 384 px square | the page stood up by M1's turn, 768 px on its long side (not §2's 1,280: reduced size, §6.4), padded to a multiple of 32 |
+| output | three sets of logits | per class a heatmap at stride 4 (TTFNet: a Gaussian at each box's centre) and the distances to the box's four edges |
+| training | from scratch, each page shown at a random quarter turn, with light, contrast, blur and JPEG changes | from scratch, upright pages at a random scale and place, the same photometric changes; focal loss on the heatmaps, GIoU on the boxes |
+
+Pre-processing (`pre.py`): the page decoded as stored (no EXIF turn), RGB,
+made the model's size with OpenCV's `INTER_AREA`, scaled to
+(v / 255 - 0.5) / 0.25, padded with 0. The Rust loader of stage B must
+match it byte for byte (a golden-vector test, §4).
+
+What a page teaches (`cache.py`): from the teacher, fields with writing are
+boxes and cells read as empty are background, a cell read as empty whose
+band across a stamp was blacked is ignored, and names, which the teacher
+never labels, are not trained on at all on its pages; from synthetic
+pages, every box but empty cells. Pages the teacher held have no labels and
+are not trained on.
+
+A run (`train.py`) writes, beside the weights (`m1.pt`, `m2.pt`), `run.json`:
+the recipe and its seed, the code's commit, the library versions, the
+counts of pages by source, the SHA-256 of the data list (`m1_data_list.txt`,
+`m2_data_list.txt`: every training page's image SHA-256, which stay with the
+run), the time, the losses, and the validation scores and M2's thresholds.
+`export` writes `m1.onnx` and `m2.onnx` (opset 17; M2 takes any page size)
+and checks each against PyTorch on pages and on random inputs: the largest
+difference of any output, and whether the answers (M1's classes, M2's boxes
+after decoding) are the same (`export.json`).
+
+### The shadow and the disagreement report
+
+`shadow` runs M1 and M2 with ONNX Runtime, one session each per process,
+one thread per page and four pages at once, graph optimisations fixed at
+the basic level. It records per page M1's answer, every M2 box scoring at
+least 0.1 (the class thresholds are applied when comparing) and the time of
+each step. `--compare` checks that two runs gave the same answers, times
+left out: the repeatability of §6.2, on the same machine.
+
+`disagree` compares the shadow with the teacher on every page the teacher
+published, by the kinds of NEURAL.md §6.3, settles what the rules can and
+flags the rest (its docstring and NEURAL.md §6.3 list the rules), and
+writes `disagreements.jsonl` (each disagreement: page, station code, kind,
+type, class, boxes, the rule that settled it or none) ranked by risk, kind
+1 first, flagged before settled, and `summary.json` (counts by kind, type,
+rule and class; pages with a kind-1 disagreement; the student's boxes on
+held pages; by group: pages trained on, not trained on, and in the
+constituencies of the validation and test splits; and `gates`, what the
+flagged disagreements say for each stage under `disagree.gate`). Both stay
+in the work folder: the counts by kind are what goes in the write-up.
+
+The viewer shows a report's flags on its pages (`--report`): a dashed
+amber box and a line each, read-only.
 
 ## Personal data (NEURAL.md §10)
 

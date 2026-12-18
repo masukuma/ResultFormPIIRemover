@@ -1,0 +1,13 @@
+{
+ "model": "M1",
+ "about": "Round 0 (student S_0): M1 at reduced size, trained on the CPU from scratch on the teacher's pages and synthetic pages, each page shown turned by a random quarter turn",
+ "seed": 30301,
+ "threads": 4,
+ "width": 0.75,
+ "bottleneck": 128,
+ "batch": 32,
+ "epochs": 12,
+ "lr": 0.003,
+ "weight_decay": 0.01,
+ "warmup": 100
+}
