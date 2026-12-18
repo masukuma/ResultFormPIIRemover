@@ -1046,21 +1046,21 @@ owner to look at in the viewer.
 neither B nor anything after: its flagged kind-1 boxes are 0.32% of its
 field boxes (under 0.5%) and the kinds B counts are 0.28% of fields, but
 on 211 pages, nearly all of the 213 with one, they would black more than
-§0's 5% more blocks (T0 blacks about 900 blocks a page, and a flagged box,
-counted whole, adds 160 on average); D adds flagged stamps and regions on 7.5% of
-pages; E counts 12,425 flagged misses and 15% of fields. The margin is
+§0's 5% more blocks (T0 blacks about 900 blocks a page, and a flagged
+box, counted whole, adds 160 on average); D adds flagged stamps and
+regions on 7.5% of pages; E counts 12,425 flagged misses and 15% of
+fields. The margin is
 what binds a student whose finds are mostly the comments box's writing.
 
 **What it means.** The tools for a round now run end to end on the real
 corpus with no cloud model and no person in the loop, and the rules settle
 three disagreements in ten. A small student trained in an hour and a half
-of CPU already agrees with the teacher on the page (printing and turn on
-every published page) and finds most fields, but misses one in five of
+of CPU already agrees with the teacher on the page (the printing on every
+published page, the turn on all but 3) and finds most fields, but misses one in five of
 the teacher's: round 1 needs more real pages, M2 at a larger size (§2's
 1,280 px) or longer training, and synthetic results pages for M1. The
-comments box needs a rule or a class of its own (comment writing is
-neither field nor background to M2 today), or its kind-1 flags will keep
-binding the gate.
+comments box needs a rule or a class of its own, or its kind-1 flags will
+keep binding the gate.
 
 **Not done.** The Rust loader (above); the reading of §5 for the model
 cards (no promotion was asked); any person's look at the flagged
