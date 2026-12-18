@@ -214,6 +214,8 @@ fn across_a_stamp_a_signature_row_gets_a_line_through_its_middle_and_a_number_it
 
     // on a page: across the stamp only the middle of the row is hidden;
     // above and below it the stamp is kept, and the page passes verify's check
+    // (a signature written above or below that strip is not hidden by it:
+    // the leak check holds its page, `masking`'s tests)
     let stamp = Stamp::new(500.0, 500.0, 100.0, 1.0, "ring");
     let ident = masking::homography(util::IDENTITY);
     let mut bands = gray(1000, 1000, 255);

@@ -733,3 +733,102 @@ fn a_photo_with_no_orientation_tag_is_turned_upright_as_clef_judges() {
     let r = check(Some(&root.join("forged.json")));
     assert!(r.checks.iter().any(|(ok, m)| !*ok && m.contains("turned 270°")), "{}", r.text());
 }
+
+/// A folder with the sample template and `scans/form.jpg`, a scan of form
+/// `k`; its path.
+fn one_form(name: &str, k: u64) -> PathBuf {
+    let root = tmpdir(name);
+    write_template(&root.join("templates").join("sample_rs1")).unwrap();
+    std::fs::create_dir_all(root.join("scans")).unwrap();
+    let (scan, _) = simulate_scan(&filled_form(k).unwrap(), k, 2.0, 1.3).unwrap();
+    std::fs::write(root.join("scans/form.jpg"), io::encode(&scan, "jpg", 90).unwrap()).unwrap();
+    root
+}
+
+/// `rfpii redact` of `root`'s scans into its out/ and review/, with `extra`.
+fn redact_scans(root: &Path, extra: &[&str]) -> i32 {
+    let (scans, templates, out, review) = (root.join("scans"), root.join("templates"), root.join("out"), root.join("review"));
+    let mut args = vec!["redact", s(&scans), "--templates", s(&templates), "--out", s(&out), "--review", s(&review), "--workers", "1", "--no-pdf-signature"];
+    args.extend_from_slice(extra);
+    rfpii(&args)
+}
+
+fn read_json(p: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {}", p.display(), e))).unwrap()
+}
+
+#[test]
+fn a_form_held_when_redone_is_taken_down_and_its_withdrawal_recorded() {
+    let root = one_form("redo-held", 1);
+    assert_eq!(rfpii(&["keygen", s(&root.join("keys"))]), 0);
+    let key = root.join("keys/signing_key.pem");
+    assert_eq!(redact_scans(&root, &["--sign-key", s(&key)]), 0);
+    let (out, gone) = (root.join("out"), root.join("out-withdrawn"));
+    let before = read_json(&out.join("form.manifest.json"));
+    // the same file redone, now unreadable: held, and what the first run
+    // published leaves the output folder, the ledger saying so
+    let white = opencv::core::Mat::new_rows_cols_with_default(2280, 1612, opencv::core::CV_8UC3, opencv::core::Scalar::all(255.0)).unwrap();
+    std::fs::write(root.join("scans/form.jpg"), io::encode(&white, "jpg", 90).unwrap()).unwrap();
+    assert_eq!(redact_scans(&root, &["--sign-key", s(&key), "--overwrite"]), 2);
+    assert!(!out.join("form.pdf").exists() && !out.join("form.manifest.json").exists());
+    assert!(gone.join("form.pdf").exists() && gone.join("form.manifest.json").exists());
+    let note = read_json(&gone.join("form.withdrawn.json"));
+    assert!(note["reason"].as_str().unwrap().starts_with("redone and held"), "{}", note);
+    let (ok, _, entries) = rfpii::manifest::ledger_check(&out.join("ledger.jsonl")).unwrap();
+    let last = entries.last().unwrap();
+    assert!(ok && last["type"] == "withdrawal" && last["manifest_sha256"] == rfpii::manifest::digest(&before).as_str() && last["signature"].is_object(), "{}", last);
+    let report = std::fs::read_to_string(root.join("review/report.jsonl")).unwrap();
+    let held: Value = serde_json::from_str(report.lines().last().unwrap()).unwrap();
+    assert!(held["ok"] == false && held["withdrawn"]["ledger_entry"] == last["seq"], "{}", held);
+    // a copy of the form taken down no longer verifies against the ledger
+    let r = verify(&VerifyArgs {
+        redacted: &gone.join("form.pdf"),
+        manifest: None,
+        original: None,
+        pubkey: Some(&root.join("keys/signing_key.pub.pem")),
+        ledger: Some(&out.join("ledger.jsonl")),
+        overlay_dir: None,
+        rerun_templates: None,
+        trust: &[],
+    })
+    .unwrap();
+    assert!(r.checks.iter().any(|(ok, m)| !ok && m.contains("withdrawn")), "{}", r.text());
+}
+
+#[test]
+fn resume_redoes_a_form_made_with_other_templates_or_from_another_source() {
+    let root = one_form("resume", 2);
+    let mpath = root.join("out/form.manifest.json");
+    assert_eq!(redact_scans(&root, &["--resume"]), 0);
+    let first = std::fs::read(&mpath).unwrap();
+    // nothing changed: kept as it is
+    assert_eq!(redact_scans(&root, &["--resume"]), 0);
+    assert_eq!(std::fs::read(&mpath).unwrap(), first);
+    // a template changed, as the layout C fix changed one: redone with it
+    let yaml = root.join("templates/sample_rs1/template.yaml");
+    let mut t = std::fs::read_to_string(&yaml).unwrap();
+    t.push_str("# zones moved onto their columns\n");
+    std::fs::write(&yaml, t).unwrap();
+    assert_eq!(redact_scans(&root, &["--resume"]), 0);
+    let (a, b): (Value, Value) = (serde_json::from_slice(&first).unwrap(), read_json(&mpath));
+    assert_ne!(a["templates"]["sample_rs1"], b["templates"]["sample_rs1"]);
+    assert_ne!(a["templates_sha256"], b["templates_sha256"]);
+    // another scan under the same name: redone from it
+    let (scan, _) = simulate_scan(&filled_form(3).unwrap(), 3, 2.0, 1.3).unwrap();
+    let data = io::encode(&scan, "jpg", 90).unwrap();
+    std::fs::write(root.join("scans/form.jpg"), &data).unwrap();
+    assert_eq!(redact_scans(&root, &["--resume"]), 0);
+    assert_eq!(read_json(&mpath)["source"]["sha256"], rfpii::proof::sha256(&data).as_str());
+}
+
+#[test]
+fn mask_stamps_masks_each_fields_band_across_a_stamp_and_protects_none() {
+    let root = one_form("mask-stamps", 2);
+    assert_eq!(redact_scans(&root, &["--mask-stamps"]), 0);
+    let m = read_json(&root.join("out/form.manifest.json"));
+    assert_eq!((m["settings"]["stamps"].as_str(), m["settings"]["mask_stamps"].as_bool()), (Some("masked"), Some(true)), "{}", m["settings"]);
+    // the default: bands
+    let root = one_form("bands", 2);
+    assert_eq!(redact_scans(&root, &[]), 0);
+    assert_eq!(read_json(&root.join("out/form.manifest.json"))["settings"]["stamps"], "bands");
+}

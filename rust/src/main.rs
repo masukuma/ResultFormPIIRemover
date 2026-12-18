@@ -220,13 +220,14 @@ struct RedactArgs {
     #[arg(long, default_value_t = 6)]
     phone_tail: usize,
     /// Never mask a stamp: an ID, phone number or signature a stamp lies
-    /// over stays visible. By default each field's band across a stamp is
-    /// blacked whole, and the rest of the stamp is protected and verified
-    /// unchanged.
+    /// over stays visible. By default a number's line across a stamp is
+    /// blacked whole and a signature's row gets a line through its middle
+    /// there; the rest of the stamp is protected and verified unchanged.
     #[arg(long, conflicts_with = "mask_stamps")]
     keep_stamps: bool,
-    /// Hide writing under stamps along each field's band (the default;
-    /// accepted for older scripts)
+    /// Black each field's whole band across a stamp, a signature's whole
+    /// row too, and protect no stamp (verify then checks none): the rule
+    /// before the default changed, for older scripts
     #[arg(long)]
     mask_stamps: bool,
     /// Hide every character of each ID or passport number, not `--hide` of
@@ -415,17 +416,37 @@ impl Job {
     }
 }
 
-/// A document already done by a run with these settings and spot masks: its
-/// output and manifest are there, and the manifest records the same.
-fn done_alike(j: &Job, cfg: &Config) -> bool {
+/// A document already done by a run like this one: its output and
+/// manifest are there, and the manifest records the same source file,
+/// settings, spot masks, templates, tool version and review
+/// (`process::same_run`). `shas`: the SHA-256 of each source read so far.
+fn done_alike(j: &Job, cfg: &Config, templates_sha: &str, shas: &mut std::collections::BTreeMap<String, Option<String>>) -> bool {
     let pdf = Path::new(&cfg.out).join(output_rel(&j.rel, j.page, ".pdf"));
     let Ok(m) = mf::read_json(&pdf.with_extension("manifest.json")) else { return false };
-    let sha = m["source"]["sha256"].as_str().unwrap_or("");
-    let spots = m["pages"].as_array().into_iter().flatten().enumerate().all(|(i, p)| {
-        let at = j.page.unwrap_or(i + 1);
-        p["spot_masks"].as_array().cloned().unwrap_or_default() == cfg.spots_for(sha, at)
-    });
-    pdf.exists() && m["settings"] == cfg.settings() && spots
+    let sha = shas.entry(j.src.clone()).or_insert_with(|| io::read_bytes(&j.src).ok().map(|d| rfpii::proof::sha256(&d)));
+    let Some(sha) = sha.as_deref() else { return false };
+    pdf.exists() && rfpii::process::same_run(&m, cfg, templates_sha, sha, j.page)
+}
+
+/// A document this run holds that an earlier run published: its PDF and
+/// manifest taken out of the output folder (`process::take_down`, into
+/// the folder beside it that `rfpii withdraw` uses), and the withdrawal
+/// entered in the ledger (signed with the run's key, if it has one), so
+/// the output folder holds only what this run stands behind. What was
+/// done, or None if nothing earlier was there.
+fn take_down_earlier(out: &str, ledger: &Path, j: &Job, key: Option<&ed25519_dalek::SigningKey>, report: &Value) -> Result<Option<Value>> {
+    let rel = output_rel(&j.rel, j.page, ".pdf");
+    let manifest = mf::read_json(&Path::new(out).join(&rel).with_extension("manifest.json")).ok();
+    let reason = format!("redone and held: {}", report["reason"].as_str().unwrap_or("not published"));
+    let mut why = json!({"document": j.name(), "reason": reason});
+    let Some(to) = rfpii::process::take_down(Path::new(out), &rel, &why)? else { return Ok(None) };
+    why["moved_to"] = json!(to.to_string_lossy());
+    if let Some(m) = manifest {
+        let fields = json!({"manifest_sha256": mf::digest(&m), "output_sha256": m["output"]["pdf_sha256"], "name": m["output"]["file"], "reason": reason});
+        let e = mf::ledger_event_by(ledger, "withdrawal", fields, key)?;
+        why["ledger_entry"] = e["seq"].clone();
+    }
+    Ok(Some(why))
 }
 
 /// With `per_page`, a job for each page of the files of several pages.
@@ -546,7 +567,11 @@ fn cmd_redact(a: RedactArgs) -> Result<i32> {
     let mut mask = MaskSettings::default();
     mask.hide = a.hide;
     mask.phone_tail = a.phone_tail;
-    mask.stamps = if a.keep_stamps { rfpii::masking::StampRule::Protected } else { rfpii::masking::StampRule::Bands };
+    mask.stamps = match (a.keep_stamps, a.mask_stamps) {
+        (true, _) => rfpii::masking::StampRule::Protected,
+        (_, true) => rfpii::masking::StampRule::Masked,
+        _ => rfpii::masking::StampRule::Bands,
+    };
     mask.full_ids = a.full_ids;
     mask.full_phones = a.full_phones;
     let cfg = Config {
@@ -596,15 +621,6 @@ fn cmd_redact(a: RedactArgs) -> Result<i32> {
     let ledger = a.ledger.clone().unwrap_or_else(|| Path::new(&a.out).join("ledger.jsonl"));
     let all = io::sources(&a.inputs, a.base.as_deref())?;
     let pages = a.pages.as_deref().map(rfpii::job::parse_pages).transpose()?;
-    let todo: Vec<Job> = page_jobs(all.clone(), a.per_page)?
-        .into_iter()
-        .filter(|j| pages.as_ref().is_none_or(|p| p.contains(&j.page.unwrap_or(1))))
-        .filter(|j| match (a.overwrite, a.resume) {
-            (true, _) => true,
-            (_, true) => !done_alike(j, &cfg),
-            _ => !Path::new(&a.out).join(output_rel(&j.rel, j.page, ".pdf")).exists(),
-        })
-        .collect();
     let mut templates = match &a.templates {
         Some(t) => load_templates(Path::new(t))?,
         None => Vec::new(),
@@ -636,6 +652,23 @@ fn cmd_redact(a: RedactArgs) -> Result<i32> {
     for t in templates.iter_mut() {
         prepare(t, &cfg.align)?;
     }
+    // what is done already, with the templates as they are now
+    let templates_sha = rfpii::process::templates_sha256(&templates);
+    let mut shas = std::collections::BTreeMap::new();
+    let mut todo: Vec<Job> = Vec::new();
+    for j in page_jobs(all.clone(), a.per_page)? {
+        if !pages.as_ref().is_none_or(|p| p.contains(&j.page.unwrap_or(1))) {
+            continue;
+        }
+        let redo = match (a.overwrite, a.resume) {
+            (true, _) => true,
+            (_, true) => !done_alike(&j, &cfg, &templates_sha, &mut shas),
+            _ => !Path::new(&a.out).join(output_rel(&j.rel, j.page, ".pdf")).exists(),
+        };
+        if redo {
+            todo.push(j);
+        }
+    }
     // Parallelism comes from documents; OpenCV itself runs one thread per
     // document, as the results must not depend on how work is split.
     opencv::core::set_num_threads(1)?;
@@ -646,7 +679,14 @@ fn cmd_redact(a: RedactArgs) -> Result<i32> {
     let mut log = std::fs::OpenOptions::new().create(true).append(true).open(Path::new(&a.review).join("report.jsonl"))?;
     for chunk in todo.chunks(4 * a.workers.max(1)) {
         let done: Vec<Done> = pool.install(|| chunk.par_iter().map(|j| run_one(j, &templates, &cfg, vlm.as_ref(), seed)).collect());
-        for d in done {
+        for mut d in done {
+            if d.report["ok"].as_bool() != Some(true) {
+                // held now: what an earlier run published of it comes down
+                if let Some(w) = take_down_earlier(&a.out, &ledger, &d.job, key.as_ref(), &d.report)? {
+                    eprintln!("WITHDRAWN  {}: published by an earlier run, held now; moved to {}", d.job.name(), w["moved_to"].as_str().unwrap_or(""));
+                    d.report["withdrawn"] = w;
+                }
+            }
             let r = &d.report;
             if r["ok"].as_bool() == Some(true) {
                 let m = d.manifest.unwrap();
