@@ -657,8 +657,11 @@ altered, only obscured, and the manifest records where.
 - **Transfers abroad.** Every call that sends a page to a model host
   outside Kenya (anything not on this machine nor named with
   `--kenya-host`) appends a line to `transfers.jsonl`, the record reg.
-  41(2) of the Data Protection (General) Regulations 2021 requires: date
-  and time, recipient (host, model), justification (the controller's
+  41(2) of the Data Protection (General) Regulations 2021 requires for a
+  transfer that relies on appropriate safeguards, kept and provided to
+  the Data Commissioner on request (for a transfer on another basis it
+  is, on our reading, the proof s.48 of the Act and reg. 5(3) call for):
+  date and time, recipient (host, model), justification (the controller's
   purpose and legal basis), a description of the data sent, and the
   hashes of the images. Reg. 26 asks that processing for elections run in
   Kenya, or keep a serving copy there (the originals and outputs stay on

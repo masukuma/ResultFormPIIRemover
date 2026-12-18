@@ -13,7 +13,7 @@ the `rfpii` binary as a subprocess and does not link it.
 
 Contents: [Architecture](#architecture) · [Resources](#resources) ·
 [Authentication](#authentication) · [Endpoints](#endpoints) ·
-[Job lifecycle](#job-lifecycle) · [Webhooks](#webhooks) ·
+[Job lifecycle](#job-lifecycle) · [The library](#the-library) · [Webhooks](#webhooks) ·
 [Free forms, packages and billing](#free-forms-packages-and-billing) · [Rate limits](#rate-limits) ·
 [Errors](#errors) · [Security and privacy](#security-and-privacy) ·
 [Legal points](#legal-points) · [Deployment](#deployment) ·
@@ -65,9 +65,10 @@ serves what `rfpii job` put in `public/`.
 |---|---|---|
 | Account | `acct_…` | A customer: its free forms and form credits, its controller record and DPIA, its settings |
 | API key | `key_…` | `rfpii_live_…`, with scopes; only its SHA-256 and prefix are stored |
-| File | `file_…` | An uploaded PDF, JPEG, PNG, TIFF or zip, stored by id; never served back |
+| File | `file_…` | An uploaded PDF, JPEG, PNG, TIFF or zip, stored by id; never served back (the library may show page images of the originals it publishes: [The library](#the-library)) |
 | Job | `job_…` | One run of `rfpii job` on some files: status, forms, what they counted against, outputs |
 | Purchase | `pur_…` | Packages bought: by Stripe Checkout, or paid otherwise and recorded by the operator; its lines (packages, card fee, VAT on each), total and status |
+| Library document | `doc_…` | A released form a publishing account's job put in the public library: its page images, redacted PDF and manifest, what it is and where from, its reads and downloads |
 | Usage record | `usage_…` | The forms a settled job counted: how many were free, how many credits |
 | Webhook delivery | `msg_…` | One event to one URL, with every attempt |
 
@@ -205,18 +206,24 @@ required.
 - `webhook_url`: this job's events go here instead of the account's URL. It
   needs the account's signing secret.
 - `metadata`: a JSON object of at most 8 KiB, kept with the job.
+- `library`: `true` publishes the forms the job releases in the public
+  library ([The library](#the-library)). The account must be in
+  `LIBRARY_PUBLISHERS`, else `403` (`library-not-allowed`).
 
 On creation the server counts the forms (`rfpii inventory --json`), checks
 them against the account's free forms and credits (`402`, see
 [Free forms, packages and billing](#free-forms-packages-and-billing)),
 reserves them, and queues the job. The response lists `warnings`: reasons
 the release gate will hold every form (a DPIA submitted less than 60 days
-ago, no vision model configured).
+ago, no vision model configured), and why more forms were reserved than
+counted (instructions the orchestrator compiles: see
+[Free forms, packages and billing](#free-forms-packages-and-billing)).
 
 **Idempotency.** With `Idempotency-Key`, the same key and the same body
 (compared as canonical JSON) return the same job, with
 `Idempotent-Replayed: true`; the same key with a different body is `422
-idempotency-key-reused`. Keys are kept 24 hours.
+idempotency-key-reused`. Keys are kept 24 hours; after that, the key starts a
+new job.
 
 ```bash
 curl -s "$API/v1/jobs?limit=20" -H "Authorization: Bearer $KEY"             # newest first
@@ -280,7 +287,10 @@ curl -s -o job.zip $API/v1/jobs/$JOB/archive -H "Authorization: Bearer $KEY"  # 
 The outputs are what `rfpii job` put in `public/`: the released PDFs and
 their manifests, `ledger.jsonl`, `batches/`, `signing_key.pub.pem` and
 `transfers.jsonl`. When nothing was released, the transfers record is kept
-from `staging/` and listed as `transfers.jsonl` all the same. A path must be
+from `staging/` and listed as `transfers.jsonl` all the same. A job that
+failed or was canceled counts no forms, so what it released before it
+stopped is deleted (recorded as a deletion) and only its transfers record
+is listed. A path must be
 one the listing gives (`400` for a path with `..`, a backslash or an empty
 component; `404` for anything else); nothing else of a job's folder can be
 reached. These routes are `409` until the job has ended and `410` once its
@@ -297,6 +307,28 @@ Runs `rfpii verify PDF --manifest M [--original O] [--pubkey K] [--ledger L]`
 and returns `{verified, checks: [{ok, text}], notes, result}`. No key is
 needed, it is free, and it is limited per IP address: anyone can check a
 published form. The files are deleted when the check ends.
+
+### Library (public)
+
+```bash
+# Search: every word must match, as a prefix; narrow by form, county (001 to
+# 047) and year; by relevance or newest first; limit 1 to 100, offset to 10000
+curl -s "$API/v1/library?q=garissa&form=34A&year=2022&sort=date&limit=20&offset=0"
+curl -s $API/v1/library/doc_019a…
+
+# The redacted PDF (the only file of a form anyone can download), its manifest
+curl -sOJ $API/library/doc_019a…/download
+curl -s $API/library/doc_019a…/manifest.json
+
+# Take a form down: its publisher (scope jobs:write), or the operator
+curl -s -X DELETE $API/v1/library/doc_019a… -H "Authorization: Bearer $KEY"
+curl -s -X DELETE "$API/v1/admin/library/doc_019a…?reason=a%20complaint" -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+The list is `{data, total, has_more, next_offset, facets: {form, county,
+year}}`, each facet the matching forms' counts (ignoring its own filter).
+In a browser, `/library` is the search and `/library/{id}` the reader; see
+[The library](#the-library).
 
 ### Keys
 
@@ -397,13 +429,75 @@ public proxy, or set
 3. **Ended**: `succeeded` when `rfpii job` exits 0 (everything released) or
    2 (something held) and wrote its report; `failed` otherwise. Forms
    released are the sum of the report's `groups[].released`; forms held are
-   the plan's documents less those. The job is settled against the free
+   the plan's documents less those. A job that asked to be published
+   (`library: true`) and succeeded has its released forms published first
+   ([The library](#the-library)). The job is settled against the free
    forms and credits, the cost recorded, the webhook queued, and the inputs
    deleted.
 
 At shutdown (SIGTERM or SIGINT) workers stop leasing; running jobs get
 `SHUTDOWN_GRACE_SECS` to finish, then are stopped and put back in the queue
 (the attempt doesn't count). The HTTP server finishes the requests it has.
+
+## The library
+
+A public, searchable library of released forms: a search page laid out
+like a scholarly search engine's (results with a thumbnail, a title, where
+the form is from, what was masked and a `[PDF]` link; narrowed by year,
+form and county), and a reader like a document-sharing site's (the pages
+one under another, page thumbnails, zoom, the page you are on, the form's
+details, and a **Download PDF** button). No sign-in is needed. The reader
+shows the pages `LIBRARY_PAGES` names: `original` (the default) shows each
+form as it was submitted, personal data included; `redacted` shows the
+redacted pages. **The download is always the redacted PDF**, and every page
+says which is which. The same is JSON at `/v1/library`.
+
+**Publishing.** The operator names the accounts that may publish in
+`LIBRARY_PUBLISHERS` (account ids, or `*`); a job of theirs asks with
+`"library": true`. When it succeeds, and before its end is recorded (so
+whoever sees it ended finds its forms in the library) and its originals
+deleted, the worker runs `rfpii pages --published out/public --inputs in
+--out …`, renewing the job's lease meanwhile. For each released form it
+renders the pages of the redacted PDF and of the original the PDF was made
+from (found by the manifest's source path and checked against its SHA-256;
+only the page the form was, when a scan was redacted page by page), each a
+JPEG `LIBRARY_PAGE_WIDTH` px wide (1400) with a 200 px thumbnail. The pages,
+the redacted PDF (checked against the manifest's `pdf_sha256`) and the
+manifest are kept under `DATA_DIR/library/doc_…/`. A form whose pages
+cannot be made is left out and logged; the others are published. If the
+job does not end as succeeded after all (its lease was lost), its forms are
+taken out again.
+
+**What a form is.** From its manifest: the form (34A, 34B…), election,
+year, county, constituency, ward and polling station (from the KIEMS file
+name, or a Form 34B page's QR code), the capture time, and how many fields
+were masked, by kind (signatures, ID numbers, phone numbers, whole blocks,
+comments, other). Titles read "Form 34A — Garissa County, polling station
+007032013800101". Search is SQLite FTS5 over the title and these fields.
+
+**How long, and taking down.** Library documents are kept until they are
+taken down: `RETENTION_OUTPUT_DAYS` and deleting the job do not touch them.
+`DELETE /v1/library/{id}` (the publishing account, scope `jobs:write`) and
+`DELETE /v1/admin/library/{id}?reason=…` (the operator) delete the pages,
+the PDF, the manifest and the index entry. Publishing (`library.published`)
+and taking down (`library.taken_down`, with the reason) are in the audit
+log.
+
+**The pages.** Server-rendered HTML with one stylesheet and one small
+script, all from the server: the reader works without the script (it adds
+the zoom and the page counter). Every value put in a page is escaped. They
+are sent with `Content-Security-Policy: default-src 'none'; img-src 'self'
+data:; style-src 'self'; script-src 'self'; frame-ancestors 'none';
+base-uri 'none'; form-action 'self'`, `X-Frame-Options: DENY`,
+`X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`, in
+light and dark, at phone widths. The reader carries the `citation_*` meta
+tags reference managers and scholarly search engines read
+(`citation_title`, `citation_publication_date`, `citation_pdf_url`…) and
+`robots: noimageindex`; page images carry `X-Robots-Tag: noindex,
+noimageindex`, so the originals' pages stay out of image search. Reads
+and downloads are counted. The library has its own per-IP limit
+(`LIBRARY_RATE_LIMIT_PER_SEC`, `LIBRARY_RATE_LIMIT_BURST`), as a reader
+loads many images.
 
 ## Webhooks
 
@@ -466,10 +560,19 @@ for one package, $428.20 for ten. How the price was set and the quote are
 in [PRICING.md](PRICING.md); every figure is configuration
 ([`api/README.md`](api/README.md#configuration)).
 
-- **Only released forms count.** A held form, or one in a group the gate
-  held, uses neither a free form nor a credit. A job never counts more forms
-  than it reserved (if the orchestrator chose to read a file page by page
-  where the count read it whole, the extra forms are free).
+- **Only released forms count, and a job reserves every form it may
+  release.** A held form, or one in a group the gate held, uses neither a
+  free form nor a credit. A job's forms are counted as `per_page` reads its
+  files (a PDF of several pages is one form unless it is a scan or
+  `per_page` is `yes`). When the server has an orchestrator model and the
+  job has `instructions`, the policy the orchestrator compiles from them
+  replaces the request's, `per_page` included, and may read any file page
+  by page: such a job reserves every page of every file (`forms_requested`;
+  a warning says so, and so does a `402`). It still counts only what it
+  releases, so the rest of the reservation is let go when it ends. Every
+  form a job releases is counted: should one release more than it reserved
+  (a count that was wrong), the excess is taken from the credits available,
+  and what they don't cover is owed.
 - **Reserve, then settle.** A job reserves its forms when it is created:
   the free forms the account has left first, then credits that are available
   (bought, less used, expired and reserved). When both together are too
@@ -478,15 +581,17 @@ in [PRICING.md](PRICING.md); every figure is configuration
   (`packages_needed`, `GET /v1/billing/quote`, `POST /v1/billing/checkout`).
   When the job ends, the forms it released are counted: as free forms, as
   many as the account has left (its own reservation included), then as
-  credits (never more than it reserved); one usage record says how many of
-  each, and the rest of the reservation is let go. A failed or canceled job
-  counts nothing. The free forms are given once and never renewed: a new
-  month brings no more.
+  credits; one usage record says how many of each, and the rest of the
+  reservation is let go. A failed or canceled job counts nothing, and what
+  it released before it stopped is deleted. The free forms are given once
+  and never renewed: a new month brings no more.
   Admission and settlement each run in one `IMMEDIATE` SQLite transaction,
   so jobs started at once never reserve more than there is.
 - **Credits** are kept in a ledger of signed entries (a purchase adds its
-  forms; a settled job, an expiry or the operator's adjustment takes
-  some), so the balance is their sum and every change can be traced.
+  forms; a settled job, an expiry, a refund or the operator's adjustment
+  takes some), so the balance is their sum and every change can be traced.
+  `credits` shows `bought`, `used`, `expired`, `adjusted`, `refunded`,
+  `reserved`, `available` and `owed`.
   Credits don't expire unless `CREDIT_EXPIRY_DAYS` is set; then a purchase's
   credits expire that many days after it, except what a running job holds,
   and jobs use the soonest-expiring credits first.
@@ -510,8 +615,35 @@ in [PRICING.md](PRICING.md); every figure is configuration
   `mismatch`, what Stripe charged is recorded, nothing is added, and the
   operator settles it by hand (a tax rate that isn't 16% exclusive does
   this). `checkout.session.expired` marks the purchase expired. Send those
-  three events to the endpoint. Without `STRIPE_SECRET_KEY` and
-  `STRIPE_TAX_RATE_ID`, Checkout answers `501`.
+  three events to the endpoint, and the three below. Without
+  `STRIPE_SECRET_KEY` and `STRIPE_TAX_RATE_ID`, Checkout answers `501`;
+  without `STRIPE_WEBHOOK_SECRET` the webhook answers `501` to every event,
+  and the server refuses to start with a Stripe key but no webhook secret
+  (an empty value counts as none).
+- **Refunds and disputes** (with Stripe). `charge.refunded` (its
+  `amount_refunded` is what was refunded in all) takes back the purchase's
+  forms in proportion to what was charged, rounded up, and all of them once
+  the whole amount is refunded; the purchase becomes `partially_refunded` or
+  `refunded`. `charge.dispute.created` takes back the disputed amount's
+  share the same way while the dispute is open (an inquiry too), and the
+  purchase is `disputed`; `charge.dispute.closed` gives the forms back if
+  the dispute was won (or the inquiry closed), and keeps them taken back if
+  it was lost. Forms are taken from what is left of the purchase's own
+  credits first, then from the account's other available credits. Forms
+  the account has already used can't be taken back: they are **owed**
+  (`credits.owed`), and the account starts no job (`402 credits-owed`,
+  saying how to buy) until a purchase or the operator's adjustment covers
+  them; a new purchase covers what is owed first. Each purchase shows
+  `refunded_cents`, `dispute` (`status`, `amount_cents`) and
+  `forms_taken_back`; the account's `purchases` summary counts each status
+  and gives `total_paid_cents` net of what was refunded or is disputed,
+  with `total_refunded_cents` and `total_disputed_cents`. Each change is in
+  the audit log (`purchase.refunded`, `purchase.disputed`,
+  `purchase.dispute_closed`, and `credits.owed`). The events are handled
+  by what they say, not by how many arrive: one sent again, or an older one
+  (a smaller refunded amount, an open dispute already closed) changes
+  nothing, and a refund that arrives before the payment is taken back when
+  the payment is recorded.
 - **Without Stripe** the operator records packages paid otherwise (a bank
   transfer): `rfpii-api admin add-credits --account acct_… --packages 2
   --reference "bank transfer 123"` (or `POST /v1/admin/accounts/{id}/credits`)
@@ -526,7 +658,9 @@ in [PRICING.md](PRICING.md); every figure is configuration
 
 A token bucket per API key (`RATE_LIMIT_BURST` requests, refilled at
 `RATE_LIMIT_PER_SEC`), and one per client IP address on the public routes
-(`/v1/verify`, `/v1/pricing`, `/v1/billing/quote`, `/v1/openapi.json`).
+(`/v1/verify`, `/v1/pricing`, `/v1/billing/quote`, `/v1/openapi.json`); the
+library (`/library…`, `/v1/library…`) has its own per-IP bucket
+(`LIBRARY_RATE_LIMIT_BURST`, `LIBRARY_RATE_LIMIT_PER_SEC`).
 Responses carry the
 header fields of
 [draft-ietf-httpapi-ratelimit-headers-11](https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/):
@@ -585,6 +719,7 @@ too large, timeout, a panic) are problem documents too, of type
 | <a id="problem-invalid-controller"></a>`invalid-controller` | 422 | the controller record lacks a required field |
 | <a id="problem-idempotency-key-reused"></a>`idempotency-key-reused` | 422 | the key was used with another request in the last 24 hours |
 | <a id="problem-insufficient-credits"></a>`insufficient-credits` | 402 | more forms than the account's free forms left and the credits available together (`forms_requested`, `free_forms_left`, `credits_available`, `buy`) |
+| <a id="problem-credits-owed"></a>`credits-owed` | 402 | the account owes forms: credits of a refunded or disputed purchase had already been used (`credits_owed`, `forms_requested`, `buy`) |
 | <a id="problem-rate-limited"></a>`rate-limited` | 429 | over the rate limit (`retry_after`) |
 | <a id="problem-invalid-signature"></a>`invalid-signature` | 400 | a Stripe webhook whose signature doesn't verify |
 | <a id="problem-billing-not-configured"></a>`billing-not-configured` | 501 | Stripe Checkout is not configured (`STRIPE_SECRET_KEY` and `STRIPE_TAX_RATE_ID`), or the webhook has no secret |
@@ -595,15 +730,24 @@ too large, timeout, a panic) are problem documents too, of type
 
 - **Least data.** Originals are deleted when the job that used them ends
   (its `in/` folder and the uploaded files), with what was redacted but not
-  released (`staging/`, `review/`, `quarantine/`, `defects/`). Uploads no job
-  used are deleted after `RETENTION_UNUSED_FILE_HOURS` (24); outputs
+  released (`staging/`, `review/`, `quarantine/`, `defects/`, and `tmp/`,
+  where `rfpii` keeps the originals it took out of zips). Uploads no job
+  used are deleted after `RETENTION_UNUSED_FILE_HOURS` (24), and what a
+  request left when it ended early (an upload cut short, the folder of a
+  job that was never queued) once it is older than twice
+  `REQUEST_TIMEOUT_SECS` (at least an hour); outputs
   `RETENTION_OUTPUT_DAYS` (30) after the job ends. `RETENTION_INPUT_DAYS`
   keeps inputs longer, if the controller instructs it. A sweeper enforces
-  this and records every deletion (what, when, why) in the database.
+  this and records every deletion (what, when, why) in the database. The
+  exception is the library: a publishing job's forms are kept there until
+  taken down, and with `LIBRARY_PAGES=original` (the default) that includes
+  page images of their originals ([The library](#the-library)).
   `DELETE /v1/files/{id}` and `DELETE /v1/jobs/{id}` delete on request.
   Billing records are kept.
 - **Never returned.** No route serves an uploaded file. Outputs are only
-  what `rfpii job` released, by an exact path from the listing.
+  what `rfpii job` released, by an exact path from the listing. The library
+  serves JPEG renderings of the pages of the originals it published when
+  `LIBRARY_PAGES=original`; its downloads are only ever the redacted PDFs.
 - **Per-account storage.** Files and jobs are kept under their account's
   folder, by id; every query is scoped to the caller's account.
 - **Secrets.** API keys are stored as SHA-256 hashes; webhook and Stripe
@@ -638,8 +782,11 @@ out (see also `legal/A-data-protection.md`). It is a summary for the
 operator, not legal advice.
 
 - **The customer is the controller; the operator is its processor**
-  (§2.9). Each account's controller record names the customer as
-  controller, with its registration, legal basis and purpose; the platform
+  (§2.9). That is the platform's position and the authors' reading, not a
+  ruling: an operator that processes a form other than as the customer
+  instructs is deemed the controller for that processing (s.42(3)). Each
+  account's controller record names the customer as controller, with its
+  registration, legal basis and purpose; the platform
   sets `operator_role: "processor"` and lists itself, and the model host
   when pages are sent to one, among the processors. The record's hash and
   main fields go into every manifest `rfpii` writes. The operator should
@@ -656,8 +803,11 @@ operator, not legal advice.
   verified crops (HARNESS.md §2, §7).
 - **Transfers abroad are recorded.** Every call that sends a page to a
   model host outside Kenya is recorded in `transfers.jsonl` with what
-  regulation 41(2) asks (date and time, recipient, justification,
-  description of the data, hashes of the images); it is part of every job's
+  regulation 41(2) asks of a transfer that relies on appropriate
+  safeguards (date and time, recipient, justification, description of the
+  data), kept and provided to the Data Commissioner on request, plus hashes
+  of the images; for a transfer on another basis it is, on our reading, the
+  proof s.48 and regulation 5(3) call for. It is part of every job's
   outputs (§2.1). Name hosts in Kenya in `KENYA_HOSTS`.
 - **Regulation 26: election data in Kenya.** Processing "for the purpose of
   … facilitating the conduct of elections" must go "through a server and
@@ -677,6 +827,21 @@ operator, not legal advice.
 - **Retention** (§2.10): see [Security and privacy](#security-and-privacy);
   the defaults keep no original and keep outputs 30 days, and every
   deletion is recorded.
+- **The library publishes personal data when it shows originals.** With
+  `LIBRARY_PAGES=original` (the default), anyone can see each published
+  form as submitted: the officials' and agents' names, ID numbers, phone
+  numbers and signatures the redaction removes from the PDF. That is a
+  disclosure to the public by the controller (with the operator as its
+  processor), which needs its own lawful basis and purpose (s.30), sits
+  badly with data minimisation (s.25(c)) and is the reverse of what
+  `legal/C-recommendations.md` builds towards (publishing redacted copies;
+  areas 2.3 to 2.5, 2.10, 2.12 and 2.16). The IEBC portal showing the same
+  originals does not make the operator's copy lawful, and data subjects'
+  objections (area 2.12) then reach the library too. Before an account
+  publishes with originals shown, its controller record and DPIA should
+  cover it; otherwise set `LIBRARY_PAGES=redacted`, which shows only what
+  the download holds. `DELETE /v1/admin/library/{id}` is the route for a
+  complaint.
 - **Commercial use** (s.37; §2.16): a controller record with `commercial:
   true` needs `statutory_authority`, as `rfpii` requires.
 

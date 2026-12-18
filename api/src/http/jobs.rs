@@ -17,7 +17,7 @@ use crate::auth::{Caller, Scope};
 use crate::http::files::{self, FileRow};
 use crate::jobs::{self, JobRequest, JobRow};
 use crate::problem::{ApiError, ApiResult};
-use crate::rfpii::{self, Counted, JobFile};
+use crate::rfpii::{self, JobFile, PerPage};
 use crate::server::AppState;
 use crate::storage::{self, Kind};
 use crate::worker::JobPaths;
@@ -41,9 +41,12 @@ pub async fn create(State(s): State<AppState>, Extension(caller): Extension<Call
     validate(&s, &req)?;
     let account = load_account(&s, &caller).await?;
     ready(&account, &req)?;
+    library_allowed(&s, &account, &req)?;
     let files = load_files(&s, &caller, &req.file_ids).await?;
     let job_id = crate::ids::new_id("job");
     let paths = JobPaths::new(&s.cfg.data_dir, &caller.account_id, &job_id);
+    // if this request is dropped before the end (the client left, or it
+    // timed out), the folder is left behind: the sweeper removes it
     match prepare_and_insert(&s, &caller, &account, &req, &files, &job_id, &paths, key.as_deref(), &hash).await {
         Ok(Inserted::New(job, warnings)) => {
             tracing::info!(job = %job.id, forms = job.forms_requested, "job queued");
@@ -163,6 +166,19 @@ fn ready(account: &Account, req: &JobRequest) -> ApiResult<()> {
     Ok(())
 }
 
+/// 403 when the job asks to publish in the library and the account may not.
+fn library_allowed(s: &AppState, account: &Account, req: &JobRequest) -> ApiResult<()> {
+    if req.library && !crate::library::may_publish(&s.cfg, &account.id) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            Some("library-not-allowed"),
+            "Library publishing not allowed",
+            "this account may not publish in the public library; the operator allows it (LIBRARY_PUBLISHERS)",
+        ));
+    }
+    Ok(())
+}
+
 /// The files named, which must be the account's and not deleted.
 async fn load_files(s: &AppState, caller: &Caller, ids: &[String]) -> ApiResult<Vec<FileRow>> {
     let (account, ids) = (caller.account_id.clone(), ids.to_vec());
@@ -183,7 +199,11 @@ enum Inserted {
 /// Make the job's folder (its inputs, controller record and job file),
 /// count its forms with `rfpii inventory`, then, in one transaction, check
 /// them against the account's free forms and credits, reserve
-/// them and queue the job.
+/// them and queue the job. It reserves every form it may release: when
+/// the orchestrator compiles the instructions, the policy it compiles may
+/// read any file page by page, whatever `per_page` the request gave, so
+/// every page of every file is reserved (only what it releases is counted
+/// when it ends).
 #[allow(clippy::too_many_arguments)]
 async fn prepare_and_insert(
     s: &AppState,
@@ -205,14 +225,25 @@ async fn prepare_and_insert(
             ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, Some("no-forms"), "No forms", "none of the files holds a page rfpii can read").with("inventory", json!(counted))
         );
     }
-    if counted.forms > s.cfg.max_forms_per_job {
-        return Err(ApiError::validation(format!("the job holds {} forms; at most {} are accepted in one job", counted.forms, s.cfg.max_forms_per_job)));
+    let page_by_page = compiles_instructions(s, req).then(|| rfpii::count_forms(&inv, PerPage::Yes).forms).filter(|n| *n > counted.forms);
+    let forms = page_by_page.unwrap_or(counted.forms);
+    if forms > s.cfg.max_forms_per_job {
+        return Err(ApiError::validation(format!("the job holds {forms} forms; at most {} are accepted in one job", s.cfg.max_forms_per_job)));
     }
-    write_job_files(s, account, req, &counted, paths).map_err(|e| ApiError::internal(&e))?;
+    write_job_files(s, account, req, forms, paths).map_err(|e| ApiError::internal(&e))?;
     let now = s.clock.now();
-    let warnings = warnings(s, account, req, now);
-    let stored =
-        json!({"file_ids": req.file_ids, "instructions": req.instructions, "policy": req.policy, "per_page": per_page.map(|p| p.name()), "held_pages": account.held_pages});
+    let mut warnings = warnings(s, account, req, now);
+    let why_every_page = page_by_page.map(|n| {
+        format!(
+            "the orchestrator compiles the instructions into the job's policy, which may read files page by page: {n} forms are reserved \
+             (every page), not the {} counted with per_page {}; only the forms the job releases are counted when it ends",
+            counted.forms,
+            per_page.unwrap_or_default().name()
+        )
+    });
+    warnings.extend(why_every_page.clone());
+    let stored = json!({"file_ids": req.file_ids, "instructions": req.instructions, "policy": req.policy, "per_page": per_page.map(|p| p.name()),
+                        "held_pages": account.held_pages, "library": req.library});
     let (s2, account, job_id, key, hash) = (s.clone(), account.clone(), job_id.to_string(), key.map(String::from), hash.to_string());
     let (webhook, metadata) = (req.webhook_url.clone(), req.metadata.clone());
     db(s, move |c| {
@@ -222,21 +253,31 @@ async fn prepare_and_insert(
                 return Ok(if h == hash { jobs::load(&tx, &account.id, &id)?.map(Inserted::Replay).ok_or_else(key_reused) } else { Err(key_reused()) });
             }
         let period = crate::clock::period_of(now);
-        let reserved = match crate::billing::admit(&tx, &account.id, counted.forms, now, &s2.prices, &s2.cfg) {
+        let reserved = match crate::billing::admit(&tx, &account.id, forms, now, &s2.prices, &s2.cfg) {
             Ok(r) => r,
-            Err(e) => return Ok(Err(e)),
+            Err(mut e) => {
+                if let Some(why) = &why_every_page {
+                    e.detail = format!("{}. ({why})", e.detail);
+                }
+                return Ok(Err(e));
+            }
         };
         tx.execute(
             "INSERT INTO jobs (id, account_id, status, request_json, period, forms_requested, reserved_free, reserved_credits, inventory_json, max_attempts, webhook_url, metadata_json, created_at)
              VALUES (?1, ?2, 'queued', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![job_id, account.id, stored.to_string(), period, counted.forms, reserved.free, reserved.credits,
+            params![job_id, account.id, stored.to_string(), period, forms, reserved.free, reserved.credits,
                     json!(counted).to_string(), s2.cfg.max_attempts, webhook, metadata.map(|m| m.to_string()), now],
         )?;
         for (file, name) in &names {
             tx.execute("INSERT INTO job_files (job_id, file_id, name) VALUES (?1, ?2, ?3)", params![job_id, file, name])?;
         }
         if let Some(k) = &key {
-            tx.execute("INSERT INTO idempotency_keys (account_id, key, request_hash, job_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5)", params![account.id, k, hash, job_id, now])?;
+            // a key last used more than 24 hours ago (not yet swept) is used afresh
+            tx.execute(
+                "INSERT INTO idempotency_keys (account_id, key, request_hash, job_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (account_id, key) DO UPDATE SET request_hash = excluded.request_hash, job_id = excluded.job_id, created_at = excluded.created_at",
+                params![account.id, k, hash, job_id, now],
+            )?;
         }
         let job = jobs::load(&tx, &account.id, &job_id)?.ok_or_else(|| anyhow::anyhow!("job vanished"))?;
         tx.commit()?;
@@ -266,9 +307,18 @@ fn link_inputs(s: &AppState, account: &str, files: &[FileRow], paths: &JobPaths)
     Ok(names)
 }
 
-/// Write `controller.json` and `job.yaml` into the job's folder. The job
-/// runs under the account's records and settings as they are now.
-fn write_job_files(s: &AppState, account: &Account, req: &JobRequest, counted: &Counted, paths: &JobPaths) -> anyhow::Result<()> {
+/// Whether `rfpii job` will have the orchestrator compile the job's
+/// policy from its instructions (HARNESS.md §3): an orchestrator model is
+/// configured and there are instructions. That policy replaces the job
+/// file's, `per_page` included.
+fn compiles_instructions(s: &AppState, req: &JobRequest) -> bool {
+    !s.cfg.orchestrator_models.is_empty() && req.instructions.as_deref().is_some_and(|i| !i.trim().is_empty())
+}
+
+/// Write `controller.json` and `job.yaml` into the job's folder, for a job
+/// of at most `forms` forms. The job runs under the account's records and
+/// settings as they are now.
+fn write_job_files(s: &AppState, account: &Account, req: &JobRequest, forms: i64, paths: &JobPaths) -> anyhow::Result<()> {
     let controller = accounts::effective_controller(account.controller.as_ref().unwrap_or(&Value::Null), &account.held_pages, account.dpia.as_ref(), &s.cfg);
     std::fs::write(paths.controller(), serde_json::to_vec_pretty(&controller)?)?;
     let cfg = &s.cfg;
@@ -283,7 +333,7 @@ fn write_job_files(s: &AppState, account: &Account, req: &JobRequest, counted: &
         templates: std::path::absolute(&cfg.rfpii_templates)?,
         held_pages: account.held_pages.clone(),
         models: rfpii::models_of(&cfg.orchestrator_models, &cfg.vision_models, cfg.ollama_host.as_deref()),
-        budget: json!({"model_requests": (counted.forms as u64).saturating_mul(cfg.model_requests_per_form).max(1), "hours": cfg.job_timeout_secs as f64 / 3600.0}),
+        budget: json!({"model_requests": (forms as u64).saturating_mul(cfg.model_requests_per_form).max(1), "hours": cfg.job_timeout_secs as f64 / 3600.0}),
         certificate: cfg.certificate.as_ref().map(std::path::absolute).transpose()?,
         kenya_hosts: cfg.kenya_hosts.clone(),
     };

@@ -143,6 +143,29 @@ pub struct Config {
     #[arg(long, env = "CORS_ALLOW_ORIGINS", value_delimiter = ',')]
     pub cors_allow_origins: Vec<String>,
 
+    /// Accounts (their ids, or `*` for every account) whose jobs may publish
+    /// their released forms in the public library (`"library": true`);
+    /// none: the library stays empty
+    #[arg(long, env = "LIBRARY_PUBLISHERS", value_delimiter = ',')]
+    pub library_publishers: Vec<String>,
+    /// What the library's reader shows of each page: "original" (the scan
+    /// as it was sent, personal data included) or "redacted". The download
+    /// is always the redacted PDF.
+    #[arg(long, env = "LIBRARY_PAGES", default_value = "original")]
+    pub library_pages: String,
+    /// The library's name, at the top of its pages
+    #[arg(long, env = "LIBRARY_TITLE", default_value = "Results library")]
+    pub library_title: String,
+    /// Width of the library's page images, px
+    #[arg(long, env = "LIBRARY_PAGE_WIDTH", default_value_t = 1400)]
+    pub library_page_width: u32,
+    /// Requests per second per IP address on the library's pages and images
+    #[arg(long, env = "LIBRARY_RATE_LIMIT_PER_SEC", default_value_t = 5.0)]
+    pub library_rate_limit_per_sec: f64,
+    /// Burst per IP address on the library's pages and images
+    #[arg(long, env = "LIBRARY_RATE_LIMIT_BURST", default_value_t = 120)]
+    pub library_rate_limit_burst: u32,
+
     /// Token for /v1/admin/* (unset: those routes are off)
     #[arg(long, env = "ADMIN_TOKEN", hide_env_values = true)]
     pub admin_token: Option<String>,
@@ -234,13 +257,23 @@ impl Config {
     }
 
     /// Trim the lists and drop their empty items: `VISION_MODELS=` means
-    /// no vision model, not a model named "".
+    /// no vision model, not a model named "". An optional setting that is
+    /// empty or only blanks is unset: `ADMIN_TOKEN=` turns the admin routes
+    /// off, and `STRIPE_WEBHOOK_SECRET=` is no secret, not an empty HMAC
+    /// key anyone can sign with (a compose file's `${VAR:-}` gives "").
     pub fn normalize(&mut self) {
-        for list in [&mut self.orchestrator_models, &mut self.vision_models, &mut self.kenya_hosts, &mut self.cors_allow_origins] {
+        for list in [&mut self.orchestrator_models, &mut self.vision_models, &mut self.kenya_hosts, &mut self.cors_allow_origins, &mut self.library_publishers] {
             *list = list.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         }
-        if self.ollama_host.as_deref().is_some_and(|h| h.trim().is_empty()) {
-            self.ollama_host = None;
+        for setting in
+            [&mut self.admin_token, &mut self.metrics_token, &mut self.stripe_secret_key, &mut self.stripe_tax_rate_id, &mut self.stripe_webhook_secret, &mut self.ollama_host]
+        {
+            if setting.as_deref().is_some_and(|v| v.trim().is_empty()) {
+                *setting = None;
+            }
+        }
+        if self.certificate.as_ref().is_some_and(|c| c.as_os_str().to_string_lossy().trim().is_empty()) {
+            self.certificate = None;
         }
     }
 
@@ -264,6 +297,21 @@ impl Config {
         }
         if self.lease_secs < 3 {
             bail!("LEASE_SECS must be at least 3");
+        }
+        if !matches!(self.library_pages.as_str(), "original" | "redacted") {
+            bail!("LIBRARY_PAGES must be \"original\" or \"redacted\"");
+        }
+        if !(400..=4000).contains(&self.library_page_width) {
+            bail!("LIBRARY_PAGE_WIDTH must be from 400 to 4000");
+        }
+        if self.library_rate_limit_per_sec <= 0.0 {
+            bail!("rate limits must be above zero");
+        }
+        if self.stripe_secret_key.is_some() && self.stripe_webhook_secret.is_none() {
+            bail!(
+                "STRIPE_SECRET_KEY is set but STRIPE_WEBHOOK_SECRET is not: Checkout would take payments no webhook could confirm. \
+                 Set the signing secret of the webhook endpoint (api/README.md, Stripe)"
+            );
         }
         Ok(())
     }
@@ -313,5 +361,42 @@ mod tests {
         c.normalize();
         assert!(c.vision_models.is_empty() && c.orchestrator_models == ["gpt-oss:120b"] && c.ollama_host.is_none());
         assert!(c.has_models());
+    }
+
+    #[test]
+    fn an_empty_secret_or_token_is_unset() {
+        use clap::Parser;
+        // as a compose file's `${STRIPE_WEBHOOK_SECRET:-}` passes them when unset
+        let mut c =
+            Only::try_parse_from(["x", "--stripe-webhook-secret", "", "--admin-token", "  ", "--metrics-token", "\t", "--stripe-tax-rate-id", "", "--certificate", " "]).unwrap().c;
+        assert_eq!(c.stripe_webhook_secret.as_deref(), Some(""));
+        c.normalize();
+        assert_eq!((c.stripe_webhook_secret, c.admin_token, c.metrics_token, c.stripe_tax_rate_id, c.certificate), (None, None, None, None, None));
+        // a real value stays as it was given
+        let mut c = Only::try_parse_from(["x", "--stripe-webhook-secret", "whsec_test", "--admin-token", "t0ken"]).unwrap().c;
+        c.normalize();
+        assert_eq!((c.stripe_webhook_secret.as_deref(), c.admin_token.as_deref()), (Some("whsec_test"), Some("t0ken")));
+    }
+
+    #[test]
+    fn a_stripe_key_without_a_webhook_secret_is_refused() {
+        use clap::Parser;
+        for secret in [None, Some(""), Some("   ")] {
+            let mut args = vec!["x", "--stripe-secret-key", "sk_test_123", "--stripe-tax-rate-id", "txr_vat16"];
+            if let Some(s) = secret {
+                args.extend(["--stripe-webhook-secret", s]);
+            }
+            let mut c = Only::try_parse_from(args).unwrap().c;
+            c.normalize();
+            let e = c.validate().unwrap_err().to_string();
+            assert!(e.contains("STRIPE_WEBHOOK_SECRET"), "{secret:?}: {e}");
+        }
+        let mut c = Only::try_parse_from(["x", "--stripe-secret-key", "sk_test_123", "--stripe-webhook-secret", "whsec_test"]).unwrap().c;
+        c.normalize();
+        c.validate().unwrap();
+        // no Stripe at all is fine
+        let mut c = Only::try_parse_from(["x"]).unwrap().c;
+        c.normalize();
+        c.validate().unwrap();
     }
 }

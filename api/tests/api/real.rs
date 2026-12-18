@@ -125,3 +125,93 @@ async fn a_whole_job_runs_with_the_real_binary_and_verify_checks_its_output() {
     assert_eq!(v["verified"], false, "{v}");
     t.stop().await;
 }
+
+/// The library with the real binary: a job's forms (redacted by `rfpii
+/// redact`, as the gate holds everything without a model) are published
+/// with the page images `rfpii pages` makes of them and of their originals.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_library_publishes_real_forms_with_their_real_pages() {
+    let Some(bin) = real_bin() else {
+        eprintln!("SKIPPED: the real rfpii binary is not at {DEFAULT_BIN} (set RFPII_REAL_BIN to run this test)");
+        return;
+    };
+    let dir = tmpdir("real-library");
+    run(&bin, &["demo", s(&dir.join("demo")), "--count", "2"]);
+    run(&bin, &["keygen", s(&dir.join("keys")), "--unencrypted"]);
+    // `job` redacts each input and reports them released; the rest is the real binary
+    let wrapper = dir.join("rfpii");
+    std::fs::write(
+        &wrapper,
+        format!(
+            r#"#!/bin/bash
+REAL={bin:?}
+if [ "$1" = job ]; then
+    out=$(sed -n 's/^outputs: *//p' "$2")
+    n=0
+    for f in "$(dirname "$2")"/in/*; do
+        "$REAL" redact "$f" --templates {templates:?} --out "$out/public" --review "$out/review" --sign-key {key:?} --no-pdf-signature || exit 1
+        n=$((n + 1))
+    done
+    echo "{{\"schema\":\"rfpii/job-report/1\",\"plan\":{{\"documents\":$n}},\"groups\":[{{\"id\":\"g\",\"documents\":$n,\"released\":$n}}]}}" > "$out/report.json"
+    exit 0
+fi
+exec "$REAL" "$@"
+"#,
+            templates = dir.join("demo/templates"),
+            key = dir.join("keys/signing_key.pem"),
+        ),
+    )
+    .unwrap();
+    crate::common::make_executable(&wrapper);
+    let mut cfg = test_config(&dir);
+    cfg.rfpii_bin = wrapper;
+    cfg.rfpii_templates = dir.join("demo/templates");
+    cfg.sign_key = dir.join("keys/signing_key.pem");
+    cfg.job_timeout_secs = 600;
+    cfg.library_publishers = vec!["*".into()];
+    let t = TestServer::start_with(dir.clone(), cfg, 1).await;
+    let (_, key) = t.account(0, true).await;
+    let mut ids = Vec::new();
+    for name in ["station_0000.jpg", "station_0001.jpg"] {
+        let r = t.upload_raw(&key, name, std::fs::read(dir.join("demo/scans").join(name)).unwrap()).await;
+        assert_eq!(r.status(), 201);
+        ids.push(r.json::<Value>().await.unwrap()["id"].as_str().unwrap().to_string());
+    }
+    let r = t.create_job(&key, serde_json::json!({"file_ids": ids, "library": true})).await;
+    assert_eq!(r.status(), 202, "{}", r.text().await.unwrap());
+    let id = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().to_string();
+    let start = Instant::now();
+    let j = loop {
+        let j: Value = t.get(&key, &format!("/v1/jobs/{id}")).await.json().await.unwrap();
+        if ["succeeded", "failed", "canceled"].contains(&j["status"].as_str().unwrap()) {
+            break j;
+        }
+        assert!(start.elapsed() < Duration::from_secs(300), "the job did not end: {j}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!((j["status"].as_str(), j["forms_released"].as_i64()), (Some("succeeded"), Some(2)), "{j}");
+
+    let l: Value = t.client.get(t.url("/v1/library?sort=date")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(l["total"], 2, "{l}");
+    for d in l["data"].as_array().unwrap() {
+        assert_eq!(d["pages"], 1, "{d}");
+        // the demo template blacks out its officials' and agents' blocks whole
+        assert_eq!(d["masked"], serde_json::json!({"block": 3}), "{d}");
+        let doc = d["id"].as_str().unwrap();
+        // the pages as sent, and the redacted PDF as the download
+        for (shown, other) in [("original", "redacted"), ("redacted", "original")] {
+            let file = dir.join("data/library").join(doc).join(shown).join("p001.jpg");
+            let img = std::fs::read(&file).unwrap();
+            assert!(img.starts_with(&[0xFF, 0xD8, 0xFF]), "{}", file.display());
+            assert_ne!(img, std::fs::read(dir.join("data/library").join(doc).join(other).join("p001.jpg")).unwrap());
+        }
+        let served = t.client.get(t.url(&format!("/library/{doc}/pages/p001.jpg"))).send().await.unwrap().bytes().await.unwrap();
+        assert_eq!(served.as_ref(), std::fs::read(dir.join("data/library").join(doc).join("original/p001.jpg")).unwrap().as_slice());
+        let pdf = t.client.get(t.url(&format!("/library/{doc}/download"))).send().await.unwrap().bytes().await.unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert_eq!(rfpii_api::ids::sha256_hex(&pdf), d["pdf"]["sha256"].as_str().unwrap());
+    }
+    // the originals are gone from the job; the library keeps only the page images
+    assert!(!dir.join("data/jobs").read_dir().unwrap().flatten().any(|a| a.path().join(&id).join("in").exists()));
+    t.stop().await;
+}

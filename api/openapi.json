@@ -10,12 +10,13 @@
   "servers": [{"url": "/"}],
   "security": [{"apiKey": []}],
   "tags": [
-    {"name": "files", "description": "Uploads. Originals are never served back."},
+    {"name": "files", "description": "Uploads. Originals are never served back through these routes (the library may show the pages of the forms it publishes: LIBRARY_PAGES)."},
     {"name": "jobs", "description": "Redaction jobs: long-running operations."},
     {"name": "account", "description": "Free forms, credits, legal records and settings."},
     {"name": "keys", "description": "API keys."},
     {"name": "billing", "description": "The price, quotes, usage, purchases of packages and Stripe."},
     {"name": "verify", "description": "Public verification of a published form."},
+    {"name": "library", "description": "The public library: the released forms of publishing accounts' jobs, searched and read in the browser (HTML) or as JSON. The only file of a form anyone can download is its redacted PDF."},
     {"name": "admin", "description": "Operator routes (ADMIN_TOKEN)."},
     {"name": "ops", "description": "Health, readiness, metrics, this description."}
   ],
@@ -64,6 +65,68 @@
           "413": {"$ref": "#/components/responses/Problem"}, "415": {"$ref": "#/components/responses/Problem"}, "422": {"$ref": "#/components/responses/Problem"},
           "429": {"$ref": "#/components/responses/TooManyRequests"}}}
     },
+    "/library": {
+      "get": {"tags": ["library"], "summary": "The library's search page (HTML, public)", "operationId": "librarySearchPage", "security": [],
+        "description": "Every word must match (as a prefix): county, constituency, ward or polling station code, form, election, year. Facets narrow by year, form and county.",
+        "parameters": [
+          {"name": "q", "in": "query", "required": false, "schema": {"type": "string", "maxLength": 200}},
+          {"name": "form", "in": "query", "required": false, "schema": {"type": "string"}, "example": "34A"},
+          {"name": "county", "in": "query", "required": false, "description": "A county's code, 001 to 047", "schema": {"type": "string"}},
+          {"name": "year", "in": "query", "required": false, "schema": {"type": "string", "pattern": "^[0-9]{4}$"}},
+          {"name": "sort", "in": "query", "required": false, "schema": {"enum": ["relevance", "date"]}},
+          {"name": "page", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 1, "maximum": 50}}],
+        "responses": {"200": {"description": "The page", "content": {"text/html": {}}}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/library/static/{file}": {
+      "parameters": [{"name": "file", "in": "path", "required": true, "schema": {"enum": ["library.css", "reader.js"]}}],
+      "get": {"tags": ["library"], "summary": "The library pages' stylesheet and script", "operationId": "libraryAsset", "security": [],
+        "responses": {"200": {"description": "The file", "content": {"text/css": {}, "text/javascript": {}}}, "404": {"$ref": "#/components/responses/Problem"}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/library/{id}": {
+      "parameters": [{"$ref": "#/components/parameters/Id"}],
+      "get": {"tags": ["library"], "summary": "The reader (HTML, public): a form's pages, what was masked, and its download", "operationId": "libraryReader", "security": [],
+        "description": "Shows the pages LIBRARY_PAGES names (original: as submitted; redacted). Counts a read. Carries citation_* meta tags.",
+        "responses": {"200": {"description": "The page", "content": {"text/html": {}}}, "404": {"description": "Not in the library", "content": {"text/html": {}}}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/library/{id}/pages/{file}": {
+      "parameters": [{"$ref": "#/components/parameters/Id"}, {"name": "file", "in": "path", "required": true, "description": "p001.jpg (a page) or t001.jpg (its thumbnail)", "schema": {"type": "string", "pattern": "^[pt][0-9]{3}\\.jpg$"}}],
+      "get": {"tags": ["library"], "summary": "A page image or its thumbnail, of the pages LIBRARY_PAGES names", "operationId": "libraryPage", "security": [],
+        "responses": {"200": {"description": "The image (X-Robots-Tag: noindex, noimageindex)", "content": {"image/jpeg": {}}}, "404": {"$ref": "#/components/responses/Problem"}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/library/{id}/download": {
+      "parameters": [{"$ref": "#/components/parameters/Id"}],
+      "get": {"tags": ["library"], "summary": "Download the form: its redacted PDF, never the original", "operationId": "libraryDownload", "security": [],
+        "responses": {"200": {"description": "The redacted PDF (Content-Disposition: attachment; ETag: its SHA-256)", "content": {"application/pdf": {}}}, "404": {"description": "Not in the library", "content": {"text/html": {}}}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/library/{id}/manifest.json": {
+      "parameters": [{"$ref": "#/components/parameters/Id"}],
+      "get": {"tags": ["library"], "summary": "The redacted PDF's manifest (check the two with POST /v1/verify)", "operationId": "libraryManifest", "security": [],
+        "responses": {"200": {"description": "The manifest", "content": {"application/json": {}}}, "404": {"$ref": "#/components/responses/Problem"}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/v1/library": {
+      "get": {"tags": ["library"], "summary": "Search the library (public)", "operationId": "listLibrary", "security": [],
+        "parameters": [
+          {"name": "q", "in": "query", "required": false, "schema": {"type": "string", "maxLength": 200}},
+          {"name": "form", "in": "query", "required": false, "schema": {"type": "string"}, "example": "34A"},
+          {"name": "county", "in": "query", "required": false, "description": "A county's code, 001 to 047", "schema": {"type": "string"}},
+          {"name": "year", "in": "query", "required": false, "schema": {"type": "string", "pattern": "^[0-9]{4}$"}},
+          {"name": "sort", "in": "query", "required": false, "schema": {"enum": ["relevance", "date"], "default": "relevance"}},
+          {"$ref": "#/components/parameters/Limit"},
+          {"name": "offset", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 0}}],
+        "responses": {"200": {"description": "A page of results", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LibraryList"}}}},
+          "400": {"$ref": "#/components/responses/Problem"}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/v1/library/{id}": {
+      "parameters": [{"$ref": "#/components/parameters/Id"}],
+      "get": {"tags": ["library"], "summary": "Describe a form of the library (public)", "operationId": "getLibraryDocument", "security": [],
+        "responses": {"200": {"description": "The form", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LibraryDocument"}}}},
+          "404": {"$ref": "#/components/responses/Problem"}, "429": {"$ref": "#/components/responses/TooManyRequests"}}},
+      "delete": {"tags": ["library"], "summary": "Take down a form your account published (its pages, PDF and manifest are deleted)", "operationId": "takeDownLibraryDocument",
+        "description": "Scope jobs:write. Deleting the job that published a form does not take the form down; this does.",
+        "responses": {"200": {"description": "Taken down", "content": {"application/json": {"schema": {"type": "object", "properties": {"id": {"type": "string"}, "object": {"const": "library_document"}, "deleted": {"const": true}}}}}},
+          "401": {"$ref": "#/components/responses/Problem"}, "403": {"$ref": "#/components/responses/Problem"}, "404": {"$ref": "#/components/responses/Problem"},
+          "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
     "/v1/files": {
       "post": {"tags": ["files"], "summary": "Upload a file (PDF, JPEG, PNG, TIFF or zip)", "operationId": "createFile",
         "description": "Multipart (field `file`), or the raw body with `?name=`. The kind is told by the first bytes; zips are checked (entries, expanded size, paths). Stored by id under the account. Scope jobs:write.",
@@ -91,7 +154,7 @@
     },
     "/v1/jobs": {
       "post": {"tags": ["jobs"], "summary": "Start a redaction job", "operationId": "createJob",
-        "description": "Counts the forms with rfpii inventory and reserves them: the account's free forms first (5, once), then form credits (402 insufficient-credits when both together are too few, naming how to buy). 422 until the account has a controller record and a DPIA. Returns 202 Accepted with the job's Location (RFC 9110 §15.3.3). With an Idempotency-Key, the same key and body return the same job; the same key with another body is 422. Scope jobs:write.",
+        "description": "Counts the forms with rfpii inventory and reserves them: the account's free forms first (5, once), then form credits (402 insufficient-credits when both together are too few, naming how to buy; 402 credits-owed while the account owes forms). When the server has an orchestrator model and the job has instructions, every page of every file is reserved, since the policy compiled from them may read any file page by page (a warning says so); only the forms the job releases are counted. 422 until the account has a controller record and a DPIA. Returns 202 Accepted with the job's Location (RFC 9110 §15.3.3). With an Idempotency-Key, the same key and body return the same job; the same key with another body is 422. Scope jobs:write.",
         "parameters": [{"$ref": "#/components/parameters/IdempotencyKey"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/JobRequest"}}}},
         "responses": {
@@ -128,7 +191,7 @@
     },
     "/v1/jobs/{id}/outputs": {
       "parameters": [{"$ref": "#/components/parameters/Id"}],
-      "get": {"tags": ["jobs"], "summary": "List what the job released (public/ and the transfers record)", "operationId": "listJobOutputs",
+      "get": {"tags": ["jobs"], "summary": "List what the job released (public/ and the transfers record)", "operationId": "listJobOutputs", "description": "A job that did not succeed counts no forms and keeps only its transfers record: what it released before it stopped is deleted.",
         "responses": {"200": {"description": "The released files", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OutputList"}}}},
           "404": {"$ref": "#/components/responses/Problem"}, "409": {"$ref": "#/components/responses/Problem"}, "410": {"$ref": "#/components/responses/Problem"}}}
     },
@@ -207,7 +270,7 @@
     },
     "/v1/billing/stripe-webhook": {
       "post": {"tags": ["billing"], "summary": "Stripe events (verified by Stripe-Signature)", "operationId": "stripeWebhook", "security": [],
-        "description": "checkout.session.completed and checkout.session.async_payment_succeeded with payment_status paid: if amount_total and currency are the purchase's quote, the purchase is paid and its forms are added to the account's credits, once; otherwise it is recorded as a mismatch and nothing is added. checkout.session.expired marks the purchase expired. Each event is handled once.",
+        "description": "checkout.session.completed and checkout.session.async_payment_succeeded with payment_status paid: if amount_total and currency are the purchase's quote, the purchase is paid and its forms are added to the account's credits, once; otherwise it is recorded as a mismatch and nothing is added. checkout.session.expired marks the purchase expired. charge.refunded (amount_refunded, in all) takes back the purchase's forms in proportion, rounded up, all of them for a full refund; charge.dispute.created takes back the disputed amount's share while the dispute is open, and charge.dispute.closed gives it back if the dispute was won (or the inquiry closed) and keeps it if lost. Forms already used are owed, and the account starts no job until they are covered. Each event is handled once, and an older refund or dispute status than the one recorded changes nothing. 501 without STRIPE_WEBHOOK_SECRET.",
         "parameters": [{"name": "Stripe-Signature", "in": "header", "required": true, "schema": {"type": "string"}}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object"}}}},
         "responses": {"200": {"description": "Received", "content": {"application/json": {"schema": {"type": "object", "properties": {"received": {"type": "boolean"}, "changed": {"type": "boolean"}}}}}},
@@ -252,6 +315,13 @@
       "parameters": [{"$ref": "#/components/parameters/Id"}],
       "get": {"tags": ["admin"], "summary": "A job, whoever's it is, with what it cost to run (customers see the price, not the cost)", "operationId": "adminGetJob", "security": [{"adminToken": []}],
         "responses": {"200": {"description": "The job and its cost", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OperatorJob"}}}}, "404": {"$ref": "#/components/responses/Problem"}}}
+    },
+    "/v1/admin/library/{id}": {
+      "parameters": [{"$ref": "#/components/parameters/Id"}],
+      "delete": {"tags": ["admin"], "summary": "Take down any form of the library (recorded in the audit log, with the reason)", "operationId": "adminTakeDownLibraryDocument", "security": [{"adminToken": []}],
+        "parameters": [{"name": "reason", "in": "query", "required": false, "schema": {"type": "string", "maxLength": 500}}],
+        "responses": {"200": {"description": "Taken down", "content": {"application/json": {"schema": {"type": "object", "properties": {"id": {"type": "string"}, "object": {"const": "library_document"}, "deleted": {"const": true}}}}}},
+          "404": {"$ref": "#/components/responses/Problem"}}}
     }
   },
   "webhooks": {
@@ -307,13 +377,15 @@
           "policy": {"type": "object", "additionalProperties": false, "properties": {"full_ids": {"type": "boolean"}, "full_phones": {"type": "boolean"}, "keep_stamps": {"type": "boolean"}}},
           "per_page": {"oneOf": [{"enum": ["auto", "yes", "no"]}, {"type": "boolean"}]},
           "webhook_url": {"type": "string", "format": "uri"},
+          "library": {"type": "boolean", "default": false, "description": "Publish the forms the job releases in the public library (the account must be in LIBRARY_PUBLISHERS, else 403 library-not-allowed). Their pages are made before the job's end is recorded."},
           "metadata": {"type": "object", "description": "Kept with the job, at most 8 KiB"}}},
       "Job": {"type": "object", "properties": {
           "id": {"type": "string"}, "object": {"const": "job"}, "status": {"enum": ["queued", "running", "succeeded", "failed", "canceled"]},
           "cancel_requested": {"type": "boolean"}, "file_ids": {"type": "array", "items": {"type": "string"}}, "instructions": {"type": ["string", "null"]},
           "policy": {"type": ["object", "null"]}, "per_page": {"type": ["string", "null"]},
           "held_pages": {"enum": ["none", "cloud"], "description": "The account's setting when the job was created: whether held pages may go to the cloud vision model"}, "webhook_url": {"type": ["string", "null"]}, "metadata": {"type": ["object", "null"]},
-          "forms_requested": {"type": "integer"}, "forms_released": {"type": ["integer", "null"]}, "forms_held": {"type": ["integer", "null"]},
+          "library": {"type": "boolean", "description": "Whether the job asked to publish its released forms in the library"},
+          "forms_requested": {"type": "integer", "description": "Forms reserved: the count, or every page when instructions are compiled into the policy"}, "forms_released": {"type": ["integer", "null"]}, "forms_held": {"type": ["integer", "null"]},
           "inventory": {"type": ["object", "null"]},
           "billing": {"type": "object", "description": "What the job reserved at creation and, once it ended, what its released forms counted against",
             "properties": {"period": {"type": "string", "description": "The month (UTC) whose free forms the job draws on"},
@@ -323,7 +395,7 @@
           "exit_code": {"type": ["integer", "null"]}, "error": {"type": ["string", "null"]}, "attempts": {"type": "integer"},
           "created_at": {"type": "string", "format": "date-time"}, "started_at": {"type": ["string", "null"]}, "finished_at": {"type": ["string", "null"]},
           "inputs_deleted_at": {"type": ["string", "null"]}, "outputs_expire_at": {"type": ["string", "null"]}, "outputs_deleted_at": {"type": ["string", "null"]}, "deleted_at": {"type": ["string", "null"]},
-          "warnings": {"type": "array", "items": {"type": "string"}, "description": "On creation only: why the release gate will hold everything"},
+          "warnings": {"type": "array", "items": {"type": "string"}, "description": "On creation only: why the release gate will hold everything, or why more forms than counted are reserved"},
           "links": {"type": "object"}}},
       "OperatorJob": {"allOf": [{"$ref": "#/components/schemas/Job"}, {"type": "object", "properties": {
           "cost": {"type": ["object", "null"], "description": "What the job cost the operator: CPU time and model tokens at the configured prices (PRICING.md). Not shown to customers."}}}]},
@@ -350,11 +422,14 @@
       "ApiKeyWithSecret": {"allOf": [{"$ref": "#/components/schemas/ApiKey"}, {"type": "object", "properties": {"secret": {"type": "string", "pattern": "^rfpii_live_[0-9A-Za-z]{43}$"}}}]},
       "FreeForms": {"type": "object", "description": "The account's free forms (FREE_FORMS): given once, never renewed",
         "properties": {"allowance": {"type": "integer"}, "renewed": {"type": "boolean", "const": false}, "used": {"type": "integer"}, "reserved": {"type": "integer"}, "left": {"type": "integer"}}},
-      "Credits": {"type": "object", "description": "Form credits, bought in packages; available = bought - used - expired + adjusted - reserved",
-        "properties": {"bought": {"type": "integer"}, "used": {"type": "integer"}, "expired": {"type": "integer"}, "adjusted": {"type": "integer"}, "reserved": {"type": "integer"},
-                       "available": {"type": "integer"}, "expire_after_days": {"type": ["integer", "null"], "description": "CREDIT_EXPIRY_DAYS; null: credits don't expire"}}},
-      "PurchasesSummary": {"type": "object", "properties": {"paid": {"type": "integer"}, "pending": {"type": "integer"}, "expired": {"type": "integer"}, "mismatch": {"type": "integer"},
-        "forms_bought": {"type": "integer"}, "total_paid_cents": {"type": "integer"}, "total_paid_usd": {"type": "string"}, "last_paid_at": {"type": ["string", "null"], "format": "date-time"}}},
+      "Credits": {"type": "object", "description": "Form credits, bought in packages; balance = bought - used - expired + adjusted - refunded; available = balance - reserved (at least 0); owed = -balance when it is below 0",
+        "properties": {"bought": {"type": "integer"}, "used": {"type": "integer"}, "expired": {"type": "integer"}, "adjusted": {"type": "integer"},
+                       "refunded": {"type": "integer", "description": "Taken back for refunded or disputed purchases (less what won disputes gave back)"}, "reserved": {"type": "integer"},
+                       "available": {"type": "integer"}, "owed": {"type": "integer", "description": "Forms used that no credit covers (a refund or dispute took back credits already used); no job starts until a purchase covers them"}, "expire_after_days": {"type": ["integer", "null"], "description": "CREDIT_EXPIRY_DAYS; null: credits don't expire"}}},
+      "PurchasesSummary": {"type": "object", "properties": {"paid": {"type": "integer"}, "partially_refunded": {"type": "integer"}, "refunded": {"type": "integer"}, "disputed": {"type": "integer"},
+        "pending": {"type": "integer"}, "expired": {"type": "integer"}, "mismatch": {"type": "integer"},
+        "forms_bought": {"type": "integer"}, "total_paid_cents": {"type": "integer", "description": "Paid, less what was refunded or is disputed"}, "total_paid_usd": {"type": "string"},
+        "total_refunded_cents": {"type": "integer"}, "total_disputed_cents": {"type": "integer"}, "last_paid_at": {"type": ["string", "null"], "format": "date-time"}}},
       "QuoteLine": {"type": "object", "properties": {"item": {"enum": ["packages", "card_fee"]}, "description": {"type": "string"}, "quantity": {"type": "integer"},
         "unit_amount_cents": {"type": "integer"}, "amount_cents": {"type": "integer"}, "vat_rate_basis_points": {"type": "integer"}, "vat_cents": {"type": "integer"}}},
       "Quote": {"type": "object", "description": "Integer cents. VAT is rounded half up on each line; the card fee is the smallest that leaves the operator the packages' price after the processor's fee.",
@@ -362,12 +437,16 @@
           "lines": {"type": "array", "items": {"$ref": "#/components/schemas/QuoteLine"}}, "net_cents": {"type": "integer"}, "card_fee_cents": {"type": "integer"},
           "vat_rate_basis_points": {"type": "integer"}, "vat_net_cents": {"type": "integer"}, "vat_card_fee_cents": {"type": "integer"}, "vat_cents": {"type": "integer"},
           "total_cents": {"type": "integer"}, "total_usd": {"type": "string"}, "effective_price_per_form_usd": {"type": "string"}}},
-      "Purchase": {"type": "object", "properties": {"id": {"type": "string"}, "object": {"const": "purchase"}, "status": {"enum": ["pending", "paid", "expired", "mismatch"]},
+      "Purchase": {"type": "object", "properties": {"id": {"type": "string"}, "object": {"const": "purchase"}, "status": {"enum": ["pending", "paid", "partially_refunded", "refunded", "disputed", "expired", "mismatch"]},
         "method": {"enum": ["stripe", "manual"]}, "packages": {"type": "integer"}, "forms": {"type": "integer"}, "currency": {"const": "usd"},
         "lines": {"type": "array", "items": {"$ref": "#/components/schemas/QuoteLine"}}, "net_cents": {"type": "integer"}, "card_fee_cents": {"type": "integer"},
         "vat_rate_basis_points": {"type": "integer"}, "vat_cents": {"type": "integer"}, "total_cents": {"type": "integer"}, "total_usd": {"type": "string"},
         "reference": {"type": ["string", "null"], "description": "The operator's reference of a manual purchase"}, "stripe_session_id": {"type": ["string", "null"]},
         "amount_received_cents": {"type": ["integer", "null"]}, "currency_received": {"type": ["string", "null"]},
+        "refunded_cents": {"type": "integer", "description": "What Stripe refunded, in all"},
+        "dispute": {"type": ["object", "null"], "description": "The payment's dispute: Stripe's status, and the amount taken back for it (0 once won)",
+          "properties": {"status": {"type": "string"}, "amount_cents": {"type": "integer"}}},
+        "forms_taken_back": {"type": "integer", "description": "Forms taken back from the account's credits for the refunds and the dispute"},
         "created_at": {"type": "string", "format": "date-time"}, "paid_at": {"type": ["string", "null"]}, "closed_at": {"type": ["string", "null"], "description": "When it was found expired or mismatched"}}},
       "PurchaseList": {"type": "object", "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/Purchase"}}, "has_more": {"type": "boolean"}, "next_after": {"type": ["string", "null"]}}},
       "AdminAccount": {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "email": {"type": ["string", "null"]}, "credits": {"$ref": "#/components/schemas/Credits"},
@@ -388,7 +467,25 @@
         "quote": {"$ref": "#/components/schemas/Quote"}, "checkout": {"type": "boolean", "description": "Whether card payments by Stripe Checkout are configured"},
         "how_the_price_was_set": {"type": "string", "format": "uri"}}},
       "Verification": {"type": "object", "properties": {"verified": {"type": "boolean"}, "checks": {"type": "array", "items": {"type": "object", "properties": {"ok": {"type": "boolean"}, "text": {"type": "string"}}}},
-        "notes": {"type": "array", "items": {"type": "string"}}, "result": {"type": ["string", "null"]}}}
+        "notes": {"type": "array", "items": {"type": "string"}}, "result": {"type": ["string", "null"]}}},
+      "LibraryDocument": {"type": "object", "properties": {
+          "id": {"type": "string"}, "object": {"const": "library_document"}, "title": {"type": "string"},
+          "form": {"type": ["string", "null"]}, "election": {"type": ["string", "null"]}, "year": {"type": ["string", "null"]},
+          "county": {"type": ["object", "null"], "properties": {"code": {"type": "string"}, "name": {"type": ["string", "null"]}}},
+          "constituency": {"type": ["string", "null"]}, "ward": {"type": ["string", "null"]}, "station": {"type": ["string", "null"]}, "captured_at": {"type": ["string", "null"]},
+          "source": {"type": "object", "properties": {"name": {"type": "string"}, "sha256": {"type": "string"}}},
+          "pdf": {"type": "object", "properties": {"sha256": {"type": "string"}, "bytes": {"type": "integer"}}},
+          "masked": {"type": "object", "description": "Fields masked in the PDF, by kind: signature, id, phone, comment, block (a whole block blacked out), other", "additionalProperties": {"type": "integer"}},
+          "pages": {"type": "integer"}, "pages_shown": {"enum": ["original", "redacted"]},
+          "views": {"type": "integer"}, "downloads": {"type": "integer"}, "published_at": {"type": "string", "format": "date-time"},
+          "links": {"type": "object", "properties": {"reader": {"type": "string"}, "download": {"type": "string"}, "manifest": {"type": "string"}, "pages": {"type": "array", "items": {"type": "string"}}}}}},
+      "LibraryList": {"type": "object", "properties": {
+          "object": {"const": "list"}, "data": {"type": "array", "items": {"$ref": "#/components/schemas/LibraryDocument"}},
+          "total": {"type": "integer"}, "has_more": {"type": "boolean"}, "next_offset": {"type": ["integer", "null"]},
+          "facets": {"type": "object", "description": "How many matching forms each form, county and year has (each ignoring its own filter)",
+            "properties": {"form": {"type": "array", "items": {"type": "object", "properties": {"value": {"type": "string"}, "count": {"type": "integer"}}}},
+                           "county": {"type": "array", "items": {"type": "object", "properties": {"value": {"type": "string"}, "name": {"type": ["string", "null"]}, "count": {"type": "integer"}}}},
+                           "year": {"type": "array", "items": {"type": "object", "properties": {"value": {"type": "string"}, "count": {"type": "integer"}}}}}}}}
     }
   }
 }
