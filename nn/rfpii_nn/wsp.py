@@ -6,12 +6,17 @@ stem, ``stem.py``).
   each layer with its name, shape, what it computes, and the meaning of
   each input channel and output beside them (``text``); in sandbox mode
   the same as arrays (``arrays``).
-- **probe**: a part's activations on chosen pages, as numbers: each
+- **probe**: statistics of a part's activations on chosen pages: each
   channel's distribution, the outputs' confusion with the pipeline's masks,
-  and optionally values sampled at chosen kinds of pixel, without their
-  positions. Never an image (§10).
+  and optionally each channel's distribution over chosen kinds of pixel
+  (e.g. the stamp ink the stem misses). Never an image, nor a pixel's value
+  or position (§10): every number is a statistic of at least
+  ``PROBE_MIN_PIXELS`` pixels, and a session's probes return at most
+  ``PROBE_VALUES`` numbers in all.
 - **try**: one scored test run of a candidate, on a copy, on the training
-  pages; counted against a budget (50 a session).
+  pages; counted against a budget (50 a session). The test passes when
+  every output's IoU with the pipeline's mask is at least its threshold
+  (``inkset.THRESHOLDS``).
 - **diff**: which weights two versions differ in, and by how much.
 
 Command line (``python3 -m rfpii_nn.wsp``): ``print``, ``diff``, ``score``
@@ -174,6 +179,11 @@ def _select(cond, pred, bits):
     return {"tp": p & t, "fp": p & ~t, "fn": ~p & t, "tn": ~p & ~t, "pipe": t, "nopipe": ~t, "stem": p, "nostem": ~p}[kind]
 
 
+PROBE_PAGES = 8  # pages in one probe
+PROBE_MIN_PIXELS = 256  # a kind of pixel rarer than this on a page gets its count only
+PROBE_VALUES = 50_000  # numbers a session's probes return in all (a page at 1,280 px has 3.5 million)
+
+
 def stats(a):
     a = np.asarray(a, np.float64).ravel()
     q = np.percentile(a, [1, 5, 25, 50, 75, 95, 99])
@@ -181,45 +191,66 @@ def stats(a):
             "p95": g4(q[5]), "p99": g4(q[6]), "max": g4(a.max()), "mean": g4(a.mean()), "above_0.5": g4((a > 0.5).mean())}
 
 
-def probe(w, pages, which, channels, where=None, samples=0, seed=0):
-    """Activations of chosen channels on chosen pages, as numbers.
+def probe(w, pages, which, channels, where=None):
+    """Statistics of chosen channels on chosen pages.
 
     For each page: each channel's distribution (quantiles, mean, share above
-    0.5); the outputs' counts against the pipeline's masks; and, with
-    ``where`` (e.g. "fn:stamp": pixels the pipeline marks as stamp ink and
-    the stem does not) and ``samples`` (at most 256), the channels' values
-    at that many such pixels picked at random, in no order and without
-    their positions.
+    0.5) over the page; the outputs' counts against the pipeline's masks;
+    and, with ``where`` (e.g. "fn:stamp": pixels the pipeline marks as stamp
+    ink and the stem does not), how many such pixels there are and, if at
+    least ``PROBE_MIN_PIXELS``, each channel's distribution over them. No
+    pixel's value or position is ever returned: only statistics of many
+    pixels, so no number of probes puts a page back together (§10).
     """
     channels = list(channels)
     known = set(stem.channels())
     bad = [c for c in channels if c not in known]
     if bad:
         raise ValueError(f"unknown channels {bad}; channels are {stem.channels()}")
-    samples = max(0, min(int(samples), 256))
-    rng = np.random.default_rng(seed)
+    which = [int(i) for i in which]
+    if len(which) > PROBE_PAGES:
+        raise ValueError(f"at most {PROBE_PAGES} pages a probe")
     out = []
     for i in which:
-        if not 0 <= int(i) < len(pages):
+        if not 0 <= i < len(pages):
             raise ValueError(f"page {i}: pages are 0..{len(pages) - 1}")
         rgb, bits = pages.images[i], pages.masks[i]
         acts = run_torch(w, rgb, keep=[c for c in channels if c not in stem.INPUTS])
         for k, c in enumerate(stem.INPUTS):
             if c in channels:
                 acts[c] = rgb[:, :, k].astype(np.float32)
-        r = {"page": int(i), "group": pages.lines[i][1].get("group", ""),
+        r = {"page": i, "group": pages.lines[i][1].get("group", ""),
              "channels": {c: stats(acts[c]) for c in channels},
              "outputs": inkset.counts(acts, bits)}
         if where:
             sel = _select(where, acts, bits)
-            idx = np.flatnonzero(sel.ravel())
+            n = int(np.count_nonzero(sel))
             r["where"] = where
-            r["count"] = int(len(idx))
-            if samples and len(idx):
-                pick = rng.choice(idx, size=min(samples, len(idx)), replace=False)
-                r["samples"] = {c: [float(g4(v)) for v in acts[c].ravel()[pick]] for c in channels}
+            r["count"] = n
+            if n >= PROBE_MIN_PIXELS:
+                r["where_channels"] = {c: stats(acts[c][sel]) for c in channels}
+            else:
+                r["where_channels"] = None
+                r["note"] = f"fewer than {PROBE_MIN_PIXELS} such pixels: only their count is given"
         out.append(r)
     return out
+
+
+def count_values(x):
+    """How many numbers a probe's result holds."""
+    if isinstance(x, dict):
+        return sum(count_values(v) for v in x.values())
+    if isinstance(x, (list, tuple)):
+        return sum(count_values(v) for v in x)
+    return 1 if isinstance(x, (int, float)) and not isinstance(x, bool) or (isinstance(x, str) and _numeric(x)) else 0
+
+
+def _numeric(s):
+    try:
+        float(s)
+        return True
+    except ValueError:
+        return False
 
 
 class Budget:
@@ -249,8 +280,8 @@ class Budget:
         self.used += 1
         s = inkset.summary(total)
         res = {"try": self.used, "left": self.left, "note": str(note)[:300], "seconds": round(time.time() - t0, 1),
-               "passes_99": inkset.passes(s),
-               **{n: {k: round(s[n][k], 5) for k in ("agreement", "iou", "recall", "precision")} for n in stem.OUTPUTS},
+               "passes": inkset.passes(s),
+               **{n: {k: round(s[n][k], 5) for k in ("iou", "recall", "precision", "agreement")} for n in stem.OUTPUTS},
                "iou_by_group": {g: {n: round(inkset.summary(v)[n]["iou"], 4) for n in stem.OUTPUTS} for g, v in sorted(groups.items())}}
         self.history.append({**res, "weights": w})
         if self.log:
@@ -258,11 +289,10 @@ class Budget:
         return res
 
     def best(self):
-        """The try with the highest lowest-agreement, then mean IoU."""
+        """The try that passes the test, then the one with the highest mean IoU."""
         if not self.history:
             return None
-        return max(self.history, key=lambda h: (min(h[n]["agreement"] for n in stem.OUTPUTS) >= 0.99,
-                                                sum(h[n]["iou"] for n in stem.OUTPUTS)))
+        return max(self.history, key=lambda h: (h["passes"], sum(h[n]["iou"] for n in stem.OUTPUTS)))
 
 
 # --- command line --------------------------------------------------------------------------
@@ -279,7 +309,8 @@ def score_stem(w, sets, side):
         inkset.add(groups.setdefault(line.get("group", ""), {}), c)
     s = inkset.summary(total)
     s["pages"] = len(pages)
-    s["passes_99"] = inkset.passes(s)
+    s["passes"] = inkset.passes(s)
+    s["test"] = dict(inkset.THRESHOLDS)
     s["by_group"] = {g: {**inkset.summary(v), "pages": sum(1 for _, l in pages if l.get("group", "") == g)} for g, v in sorted(groups.items())}
     return s
 
@@ -313,10 +344,10 @@ def main(argv=None):
         for side in ("train", "held"):
             s = score_stem(w, sets, side)
             res[side] = s
-            print(f"{side}: {s['pages']} pages, every mask at 99% agreement or more: {s['passes_99']}")
+            print(f"{side}: {s['pages']} pages, passes the test ({inkset.test_text()}): {s['passes']}")
             print(inkset.fmt(s))
             for g, v in s["by_group"].items():
-                print(f"  {g:10s} ({v['pages']} pages) " + "  ".join(f"{n} {v[n]['agreement']*100:.2f}% / {v[n]['iou']:.3f}" for n in stem.OUTPUTS))
+                print(f"  {g:10s} ({v['pages']} pages) " + "  ".join(f"{n} IoU {v[n]['iou']:.3f} / {v[n]['agreement']*100:.2f}%" for n in stem.OUTPUTS))
         if a.json:
             Path(a.json).write_text(json.dumps(res, indent=1) + "\n")
     elif a.cmd == "export":

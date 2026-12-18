@@ -138,6 +138,7 @@ pub fn run(jobs: &[InkJob], o: &InkOptions) -> Result<(Value, Vec<String>)> {
         created = Some(m["created"].clone());
         existing = read_index(&o.out)?;
     }
+    super::owner_only(&o.out)?; // the sandbox's user must not read the pages
     for sub in ["pages", "masks"] {
         std::fs::create_dir_all(o.out.join(sub))?;
     }
@@ -250,6 +251,10 @@ mod tests {
         let (meta, failed) = run(&jobs, &o).unwrap();
         assert!(failed.is_empty());
         assert_eq!(meta["pages"], 1);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&out).unwrap().permissions().mode() & 0o777, 0o700); // owner-only
+        }
         let idx = read_index(&out).unwrap();
         assert_eq!((idx[0]["width"].as_i64(), idx[0]["height"].as_i64()), (Some(250), Some(150)));
         assert!(run(&jobs, &o).is_err());

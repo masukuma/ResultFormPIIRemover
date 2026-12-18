@@ -25,7 +25,7 @@ What is here:
 | `rfpii_nn/sandbox.py`, `sandbox_kernel.py` | the isolated Python kernel the language model's code runs in |
 | `rfpii_nn/session.py` | a weight-space session with the local language model (or a stub) |
 | `rfpii_nn/stem_hand.py`, `stem_train.py` | the stem written by hand from the rules; trained by gradient descent |
-| `stems/` | the three stems' weights (`written.npz` by the local model, `hand.npz`, `trained.npz`; 8–11 kB each), their scores (`scores.json`) and the session's summary (`session.json`) |
+| `stems/` | the three stems' weights (`written.npz` by the local model, `hand.npz`, `trained.npz`; 8–11 kB each), their scores (`scores.json`; `scores-synthetic.json`, the synthetic pages made again and re-scored under the current test) and the session's summary (`session.json`) |
 | `tests/` | `python3 -m pytest -q` (in `nn/`); or `python3 -m unittest discover -s nn/tests -t nn` from the root |
 
 Python, milestone 1: the standard library, numpy and Pillow; nothing else,
@@ -337,12 +337,21 @@ so Adam moves every weight on its own scale, and starts from a
 data-centred initialisation: pixels sit near 200 of 255, and from a plain
 one every sigmoid starts saturated and training stalls at the base rate.
 
-`score` reports, per output and per group of pages, the **agreement**
-(the share of pixels where the stem and the pipeline agree; the test is
-99% on every output) and the **IoU** of the ink class (pixels both mark /
-pixels either marks), with recall and precision. Ink is a small share of a
-page (stamp ink about 0.5%), so agreement alone says little: a stem that
-marks no stamp ink at all agrees on 99.5% of pixels.
+`score` reports, per output and per group of pages, the **IoU** of the
+ink class (pixels both mark / pixels either marks), with recall, precision
+and the **agreement** (the share of pixels where the stem and the pipeline
+agree), and whether the stem passes **the test** (NEURAL.md §11.2): each
+output's IoU over the training pages at least its threshold,
+`inkset.THRESHOLDS`: 0.5 for stamp ink, 0.95 for dark ink and for rules
+(an output the pages give no ink to find can't pass). Agreement is no
+test: ink is a small share of a page (stamp ink about 0.5%), so a stem
+that marks no stamp ink at all agrees on 99.5% of pixels, with IoU 0.
+`nn/stems/scores.json` was measured on 9 November 2026 under the earlier
+test (99% agreement, its `passes_99`); its `test_note` and `passes` give
+the verdicts under this one, which follow from the IoUs it keeps (the
+hand-written stem passes, the others do not). Its 48 synthetic pages,
+made again from their seeds, reproduce its synthetic group to 5 decimals
+and are re-scored under this test in `nn/stems/scores-synthetic.json`.
 
 The ONNX file takes `image` (N, 3, H, W) float32, R, G, B 0-255, any size,
 and gives `ink` (N, 3, H, W): stamp, dark and rule probabilities (a pixel
@@ -360,15 +369,19 @@ same way):
   weights to 4 significant figures (kernels as rows, 1x1 layers as a
   matrix with the bias); a layer of zeros in one line. In the sandbox the
   same weights are numpy arrays (`W`), and `SPEC` the layers as data.
-- **probe** (`wsp.probe`): a candidate's activations on chosen training
-  pages, as numbers: each channel's quantiles, mean and share above 0.5;
-  the outputs' counts against the pipeline (tp, fp, fn, tn); and, with
-  `where="fn:stamp"` (or tp, fp, tn, pipe, nopipe, stem, nostem) and
-  `samples` (at most 256), the channels' values at that many such pixels,
-  picked at random, without their positions. Never an image.
+- **probe** (`wsp.probe`): statistics of a candidate's activations on
+  chosen training pages (at most 8 a call): each channel's quantiles, mean
+  and share above 0.5; the outputs' counts against the pipeline (tp, fp,
+  fn, tn); and, with `where="fn:stamp"` (or tp, fp, tn, pipe, nopipe,
+  stem, nostem), how many such pixels there are and each channel's
+  quantiles over just those, if there are at least 256. Never an image,
+  nor any pixel's value or position: nothing in a probe can be put back
+  together into a page, however many are asked for, and a session's
+  probes return at most 50,000 numbers in all (`wsp.PROBE_VALUES`; a page
+  at 1,280 px has 3.5 million).
 - **try** (`wsp.Budget`): one test run, on a copy of the candidate, scored
-  on every training page: agreement, IoU, recall and precision per output,
-  IoU by group; 50 a session, then refused.
+  on every training page: IoU, recall, precision and agreement per output,
+  whether it passes the test, IoU by group; 50 a session, then refused.
 - **diff** (`wsp.diff`): how many weights two versions differ in, per
   layer, and the largest changes, old and new.
 
@@ -399,23 +412,51 @@ its end it is renewed with a summary of the test runs and the current
 weights. Nothing is sent anywhere.
 
 **The sandbox** (`sandbox.py`) is a persistent Python kernel in a
-separate process: its own new folder; a network namespace with no
-interfaces (`unshare -n`); the user `nobody` (`setpriv`), who can't read
-the scratch folders the pages are in; a clean environment (no proxy, no
-keys); limits on memory (4 GB), file size and open files; a time limit per
-cell (the kernel is restarted with the weights last kept); and an audit
-hook that refuses sockets, new processes, native libraries and any file
-outside its folder and Python's own. It has numpy, `W`, `SPEC` and the
-tools; test runs and probes are answered by the parent, which holds the
-pages. Where a layer isn't available (not root, no `unshare`), the session
-records which ones were used.
+separate process: a new folder of its own at every start; a network
+namespace with no interfaces and a process namespace of its own, so
+nothing it starts outlives it (`unshare -n -p -f --kill-child`); the user
+`nobody` with no new privileges (`setpriv`), who can't read the pages'
+folders, which are owner-only; a clean environment (no proxy, no keys);
+limits on memory (4 GB), file size and open files; a time limit per cell
+(the kernel is restarted with the weights last kept); and an audit hook
+that refuses sockets, new processes and threads, native calls, links,
+opening folders and any file outside its folder and Python's own, and the
+ways a cell could reach the hook (the collector's object lists, frames,
+tracing, signal handlers, other interpreters). Everything the hook decides
+by is bound inside it, where a cell can't change it. It has numpy, `W`,
+`SPEC` and the tools; test runs and probes are answered by the parent,
+which holds the pages.
 
-**The log** (in SESSION_DIR): `session.jsonl` (every prompt, reply, cell
-and its output, tool call, test run and its scores, with token counts,
-times and speeds), `transcript.md` (the same, to read), `tries/try_NN.npz`
-(each candidate tried), `submitted.npz`, `written.npz` (the answer) and
-`summary.json`. Logs hold numbers, never page pixels; their scores are of
-pages that may be personal data, so keep them with the ink sets.
+Every layer is required: without root, `unshare` or `setpriv`, a session
+refuses to start. `--unsafe-no-isolation` (`unsafe_no_isolation=True`)
+runs it anyway, for tests and development on pages that are not personal
+data only; the log records it, and it is never for real pages. The audit
+hook is the second layer, not the boundary (numpy can rewrite the
+process's own memory): the boundary is the user `nobody`, no network, and
+the parent, which trusts nothing the kernel writes. It checks every line
+(its length, JSON, its fields and the cell's nonce; a bad one restarts the
+kernel), reads the kernel's files by name relative to its folder, without
+following links, only plain files with one name and of `nobody`; and it
+never writes into a folder `nobody` has had.
+
+**Before a session** keep every folder of pages owner-only, so `nobody`
+can't read it even past the hook: `rfpii dataset ink`, `build` and `synth`
+make their folders 0700, but a folder made by hand or by a download is
+not, so `chmod 700` the data root (for example `chmod 700
+/home/user/nn-data`, where the corpus is downloaded). A session refuses an
+ink set marked as personal data (`--personal-data`) that other users can
+reach. The kernel imports `nn/rfpii_nn` from this checkout, which must stay
+readable by `nobody` and holds no pages.
+
+**The log** (in SESSION_DIR, made owner-only): `session.jsonl` (every
+prompt, reply, cell and its output, tool call, test run and its scores,
+with token counts, times and speeds), `transcript.md` (the same, to read),
+`tries/try_NN.npz` (each candidate tried), `submitted.npz`, `written.npz`
+(the answer) and `summary.json`. Logs hold the model's output and
+statistics, never page pixels; their scores are of pages that may be
+personal data, so keep them with the ink sets. `.gitignore` keeps
+`session.jsonl`, `transcript.md`, `tries/` and any `.npz` outside
+`nn/stems/` out of commits.
 
 `--stub replies.json` drives the same loop with canned replies; the tests
 do so (`tests/test_session.py`), so no language model is needed to test.
@@ -423,9 +464,9 @@ do so (`tests/test_session.py`), so no language model is needed to test.
 What milestone 2's session reached, and the three stems' scores, are in
 NEURAL.md §12 ("Milestone 2"): with Qwen3.5-4B on this CPU, a session ran
 4 h 12 min and 126 turns, used 39 test runs, and handed in a stem that
-marks every pixel; the stem written by hand passes the test (every mask at
-99% agreement, IoU 0.99 for dark ink and rules); the trained one, after 39
-minutes, does not.
+marks every pixel; the stem written by hand passes the test (IoU 0.58 for
+stamp ink, 0.99 for dark ink and rules); the trained one, after 39
+minutes, does not (no stamp ink; 0.85 and 0.81).
 
 ## Personal data (NEURAL.md §10)
 
@@ -434,8 +475,10 @@ phone numbers and signatures of officers and agents, processed for a new
 purpose, training, which the DPIA must cover.
 
 - Keep them on this machine's local disk, on an encrypted volume, with
-  access for named people only. Never commit them (`nn/data/` is ignored),
-  copy them to a shared drive, or send them to a cloud model.
+  access for named people only, in owner-only folders (`chmod 700` the
+  data root; `rfpii dataset` makes its folders 0700). Never commit them
+  (`nn/data/` is ignored), copy them to a shared drive, or send them to a
+  cloud model.
 - Put them under the retention schedule as the review folder is: a class
   for each folder in `retention.yaml` (for example
   `{name: teacher datasets, path: nn/data/teacher, keep_days: 365}` and one

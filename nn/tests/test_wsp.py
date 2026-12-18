@@ -81,24 +81,33 @@ class TryProbeTest(unittest.TestCase):
         # neither passes 99% on every mask, so the higher IoU wins: all dark finds the dark ink
         self.assertEqual(b.best()["try"], 1)
 
-    def test_probe_gives_numbers_not_images(self):
+    def test_probe_gives_statistics_not_pixels(self):
         w = stem.zeros()
         w["gray.w"][0, :, 0, 0] = [0.299, 0.587, 0.114]
-        r = wsp.probe(w, self.pages, [0, 1], ["gray", "R"], where="pipe:stamp", samples=500)
+        r = wsp.probe(w, self.pages, [0, 1], ["gray", "R"], where="nostem:stamp")
         self.assertEqual(len(r), 2)
         s = r[0]
         self.assertEqual(s["channels"]["R"]["max"], "236")
-        self.assertEqual(s["count"], 120)  # the violet patch
-        self.assertEqual(len(s["samples"]["gray"]), 120)  # at most 256, and no more than there are
-        self.assertTrue(all(isinstance(v, float) for v in s["samples"]["R"]))
-        self.assertNotIn("positions", s)
+        self.assertEqual(s["count"], 128 * 96)  # a blank stem marks nothing: every pixel
+        self.assertEqual(set(s["where_channels"]["gray"]), set(s["channels"]["gray"]))  # the same statistics
         self.assertEqual(set(s["outputs"]), set(stem.OUTPUTS))
+        self.assertNotIn("samples", s)
+        # a kind of pixel rarer than PROBE_MIN_PIXELS: its count, nothing about its values
+        r = wsp.probe(w, self.pages, [0], ["gray", "R"], where="pipe:stamp")
+        self.assertEqual(r[0]["count"], 120)  # the violet patch
+        self.assertIsNone(r[0]["where_channels"])
+        self.assertEqual(wsp.probe(w, self.pages, [0], ["gray"], where="nostem:stamp"),
+                         wsp.probe(w, self.pages, [0], ["gray"], where="nostem:stamp"))  # nothing random in it
         with self.assertRaises(ValueError):
             wsp.probe(w, self.pages, [0], ["nope"])
         with self.assertRaises(ValueError):
             wsp.probe(w, self.pages, [99], ["gray"])
         with self.assertRaises(ValueError):
-            wsp.probe(w, self.pages, [0], ["gray"], where="fn:ink", samples=3)
+            wsp.probe(w, self.pages, [0], ["gray"], where="fn:ink")
+        with self.assertRaises(ValueError):
+            wsp.probe(w, self.pages, [0] * 9, ["gray"])
+        with self.assertRaises(TypeError):
+            wsp.probe(w, self.pages, [0], ["gray"], where="nostem:stamp", samples=256)
 
     def test_inkset_scores(self):
         st = self.sets[0]
@@ -109,8 +118,75 @@ class TryProbeTest(unittest.TestCase):
         s = inkset.summary(c)
         self.assertEqual(s["dark"]["iou"], 1.0)
         self.assertEqual(s["stamp"]["iou"], 0.0)
-        self.assertGreater(s["stamp"]["agreement"], 0.98)  # why IoU is reported beside agreement
+        self.assertGreater(s["stamp"]["agreement"], 0.98)  # why agreement is no test
         self.assertFalse(inkset.passes(s))  # the rule mask marks everything
+        # (the IoU test itself: PassTestTest)
+
+
+class PassTestTest(unittest.TestCase):
+    """M10: the test is each output's IoU against a threshold, not 99%
+    agreement, which a blank output reaches wherever ink is rare."""
+
+    def page(self, h=400, w=300):
+        """The pipeline's mask of a page with ink in the corpus's shares:
+        dark ink 14%, rules 7% (within it), stamp ink 0.5%."""
+        bits = np.zeros((h, w), np.uint8)
+        bits[: int(h * 0.14), :] |= 1
+        bits[: int(h * 0.07), :] |= 2
+        bits[h - 6:h - 4, :] |= 4  # 2 rows of 400: 0.5%
+        return bits
+
+    def summary(self, pred_of):
+        bits = self.page()
+        truth = {n: (bits & stem.OUTPUT_BITS[n]) != 0 for n in stem.OUTPUTS}
+        return inkset.summary(inkset.counts({n: pred_of(n, truth[n]).astype(np.float32) for n in stem.OUTPUTS}, bits))
+
+    def test_blank_and_full_outputs_fail(self):
+        s = self.summary(lambda n, t: np.zeros_like(t))
+        self.assertFalse(inkset.passes(s))
+        s = self.summary(lambda n, t: np.ones_like(t))
+        self.assertFalse(inkset.passes(s))
+        # the case the old test let through: dark ink and rules right, stamp ink blank (99.5% agreement)
+        s = self.summary(lambda n, t: t if n != "stamp" else np.zeros_like(t))
+        self.assertGreater(s["stamp"]["agreement"], 0.99)
+        self.assertGreater(s["min_agreement"], 0.99)
+        self.assertEqual(s["stamp"]["iou"], 0.0)
+        self.assertFalse(inkset.passes(s))
+        s = self.summary(lambda n, t: t if n != "stamp" else np.ones_like(t))
+        self.assertFalse(inkset.passes(s))
+
+    def test_each_output_against_its_threshold(self):
+        self.assertTrue(inkset.passes(self.summary(lambda n, t: t)))
+        t = inkset.THRESHOLDS
+        self.assertEqual((t["stamp"], t["dark"], t["rule"]), (0.5, 0.95, 0.95))
+
+        def at(iou_of):
+            # each output marks its ink and a margin of extra pixels, for a chosen IoU
+            def pred(n, truth):
+                p = truth.copy()
+                extra = int(round(truth.sum() * (1 / iou_of[n] - 1)))
+                free = np.flatnonzero(~truth.ravel())[:extra]
+                p.ravel()[free] = True
+                return p
+            return self.summary(pred)
+        self.assertTrue(inkset.passes(at({"stamp": 0.51, "dark": 0.951, "rule": 0.951})))
+        self.assertFalse(inkset.passes(at({"stamp": 0.49, "dark": 0.99, "rule": 0.99})))
+        self.assertFalse(inkset.passes(at({"stamp": 0.9, "dark": 0.94, "rule": 0.99})))
+        self.assertFalse(inkset.passes(at({"stamp": 0.9, "dark": 0.99, "rule": 0.94})))
+        # the stems' IoUs on the real training pages (nn/stems/scores.json): the hand-written passes, the others not
+        def s_of(stamp, dark, rule):
+            return {n: {"iou": v, "ink": 1} for n, v in zip(stem.OUTPUTS, (stamp, dark, rule))}
+        self.assertTrue(inkset.passes(s_of(0.58132, 0.99177, 0.98923)))
+        self.assertFalse(inkset.passes(s_of(0.0, 0.85442, 0.80503)))
+        self.assertFalse(inkset.passes(s_of(0.00538, 0.13837, 0.07225)))
+
+    def test_no_ink_to_find_is_no_pass(self):
+        bits = np.zeros((50, 50), np.uint8)
+        bits[:5] |= 1 | 2
+        s = inkset.summary(inkset.counts({n: np.zeros((50, 50)) if n == "stamp" else (bits & stem.OUTPUT_BITS[n]) * 1.0
+                                          for n in stem.OUTPUTS}, bits))
+        self.assertEqual(s["stamp"]["iou"], 1.0)  # nothing to find, nothing found
+        self.assertFalse(inkset.passes(s))  # but nothing was measured
 
 
 if __name__ == "__main__":

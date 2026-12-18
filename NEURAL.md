@@ -460,9 +460,13 @@ templates stop being needed for new printings.
   card says whether real forms were in its training data.
 - M4 never reads characters (§2), and no model outputs text.
 - The language model that reads and writes weights runs on this machine
-  (§5); no cloud model reads or writes them. A
-  probe shows it activations of chosen pages, numbers, not images; it never
-  sees a page.
+  (§5); no cloud model reads or writes them. A probe shows it statistics
+  of activations on chosen pages (quantiles and counts, each over at least
+  256 pixels, at most 50,000 numbers a session), never an image, nor a
+  pixel's value or position: it never sees a page, and no number of probes
+  puts one back together. Its code runs in a sandbox, as a user who can't
+  read the pages' folders (they are owner-only), with no network; without
+  that isolation no session starts.
 - An erasure request reaches the training set too: the form's labels are
   removed from the label store, and the next round trains without them.
 
@@ -474,10 +478,22 @@ templates stop being needed for new printings.
    read-only viewer of labelled pages.
 2. **Weight-space tools and the first test of them:** the weight printer,
    probe, try and diff tools, the local language model, and M3's rule stem
-   written from the pipeline's rules (§5, write). The test: do the written
-   stem's masks agree with the pipeline's on at least 99% of the pixels of
-   the training pages? If not, the stem is trained instead, and repair
-   is tried later on smaller parts first.
+   written from the pipeline's rules (§5, write). The test: over the
+   training pages, is each of the written stem's masks close enough to the
+   pipeline's, by IoU (pixels both mark / pixels either marks), at least
+   0.95 for dark ink and for rules and 0.5 for stamp ink? If not, the stem
+   is trained instead, and repair is tried later on smaller parts first.
+   Why IoU and these thresholds: agreement (the share of pixels where the
+   two agree) says nothing where ink is rare, and stamp ink is half a per
+   cent of the pixels, so a mask with nothing in it agrees on 99.5% of
+   them. Dark ink and rules are rules a convolution can follow almost
+   exactly (written by hand from the source, 0.99 on every group of pages),
+   so 0.95 leaves room for padding and rounding and none for a mask a pixel
+   off. Stamp ink rests on a 31x31 median, which no convolution computes:
+   with exact Lab and a mean in its place this architecture reaches 0.59 on
+   the training pages, so its threshold is below that, at 0.5, the usual
+   bar for "the same region" (half of the union shared). A mask the pages
+   give nothing to find (no ink of that kind) can't pass.
 3. **M1 and M2, stage A:** shadow runs on the corpus, the first
    disagreement report.
 4. **Rounds to stage B and C:** the local reviewer replaces the cloud
@@ -611,13 +627,15 @@ Built (9 November 2026), as nn/README.md describes:
   environment did not allow; it was added.
 - **The tools** (`nn/rfpii_nn/`): the printer, probe, try (50 a session)
   and diff of §5 (`wsp.py`); the sandbox the model's code runs in
-  (`sandbox.py`: its own folder, no network namespace, the user `nobody`,
-  who can't read the pages' folders, a clean environment, limits on
-  memory, files and time, and an audit hook against sockets, processes,
-  native libraries and files outside its folder); and the session driver
-  (`session.py`), which logs every prompt, reply, cell, tool call and
-  score. Probes return numbers (quantiles, counts, values at random pixels
-  without their positions), never images (§10).
+  (`sandbox.py`: a new folder of its own at every start, network and
+  process namespaces with no network, the user `nobody` with no new
+  privileges, who can't read the pages' folders (owner-only), a clean
+  environment, limits on memory, files and time, and an audit hook against
+  sockets, processes, native calls, links and files outside its folder;
+  without root, `unshare` and `setpriv` no session starts); and the session
+  driver (`session.py`), which logs every prompt, reply, cell, tool call
+  and score. Probes return statistics (quantiles and counts over many
+  pixels), never images, pixel values or positions (§10).
 - **The rule stem** (`stem.py`): 684 weights in 20 layers, as §2 has it:
   grey (1x1), the 3x3 Gaussian, the 25x25 mean (1x25 then 25x1), the
   threshold (1x1, sigmoid), the 2x2 opening (two 3x3 layers); the rules'
@@ -642,21 +660,30 @@ Built (9 November 2026), as nn/README.md describes:
   training pages and 32 held out. The real pages are personal data and
   stay outside the repository.
 
-**The test** (§11.2): every mask at 99% pixel agreement with the
-pipeline's on the training pages. Agreement, then IoU of the ink class:
+**The test** (§11.2): each mask's IoU with the pipeline's on the training
+pages, at least 0.5 for stamp ink and 0.95 for dark ink and rules. IoU of
+the ink class, then agreement:
 
-| Agreement / IoU | written by the local model | written by hand | trained |
+| IoU / agreement | written by the local model | written by hand | trained |
 |---|---|---|---|
 | *training pages (74)* | | | |
-| stamp ink (0.54% of pixels) | 0.54% / 0.005 | 99.70% / 0.58 | 99.46% / 0.00 |
-| dark ink (13.8%) | 13.8% / 0.14 | 99.89% / 0.992 | 97.76% / 0.85 |
-| rules (7.2%) | 7.2% / 0.07 | 99.92% / 0.989 | 98.43% / 0.81 |
-| every mask at 99% | no | **yes** | no |
+| stamp ink (0.54% of pixels; test 0.5) | 0.005 / 0.54% | **0.58** / 99.70% | 0.00 / 99.46% |
+| dark ink (13.8%; test 0.95) | 0.14 / 13.8% | **0.992** / 99.89% | 0.85 / 97.76% |
+| rules (7.2%; test 0.95) | 0.07 / 7.2% | **0.989** / 99.92% | 0.81 / 98.43% |
+| passes | no | **yes** | no |
 | *held-out pages (32)* | | | |
-| stamp ink (0.78%) | 0.78% / 0.008 | 99.80% / 0.77 | 99.22% / 0.00 |
-| dark ink (14.4%) | 14.4% / 0.14 | 99.87% / 0.991 | 97.45% / 0.84 |
-| rules (6.8%) | 6.8% / 0.07 | 99.93% / 0.990 | 98.39% / 0.79 |
-| every mask at 99% | no | **yes** | no |
+| stamp ink (0.78%) | 0.008 / 0.78% | 0.77 / 99.80% | 0.00 / 99.22% |
+| dark ink (14.4%) | 0.14 / 14.4% | 0.991 / 99.87% | 0.84 / 97.45% |
+| rules (6.8%) | 0.07 / 6.8% | 0.990 / 99.93% | 0.79 / 98.39% |
+| passes | no | **yes** | no |
+
+These were measured on 9 November 2026, when the test was 99% agreement on
+every mask (the same three verdicts). The test is now a function of the
+IoUs alone, which `nn/stems/scores.json` keeps from that run, so the
+verdicts above follow from them exactly; the scores themselves were not
+re-run since, because the real pages are not on the machine the test was
+changed on (`scores.json` says so). Of the 106 pages, the 48 synthetic ones
+can be made again from their seeds; see `nn/stems/scores-synthetic.json`.
 
 Written by hand: from the rules and OpenCV's definitions, every weight
 (`stem_hand.py`); the colour layer is fitted to OpenCV's Lab formula on
@@ -670,10 +697,12 @@ every group (2013 scans, 2022 Forms 34A and 34B, synthetic); trained: dark
 `nn/stems/scores.json`.
 
 **What the IoU says.** Agreement of 99% is reached by a stem that marks no
-stamp ink at all (the pipeline marks 0.5% of pixels as stamp ink), so the
-test only means something for dark ink (14% of pixels) and rules (7%).
-There, written by hand from the rules, the stem reproduces the pipeline:
-IoU 0.99, training and held out, every group of pages. Stamp ink is
+stamp ink at all (the pipeline marks 0.5% of pixels as stamp ink), which is
+why the test is IoU (§11.2): the trained stem's stamp-ink mask agrees with
+the pipeline's on 99.46% of the pixels and finds none of the ink. For dark
+ink (14% of pixels) and rules (7%), written by hand from the rules, the
+stem reproduces the pipeline: IoU 0.99, training and held out, every group
+of pages. Stamp ink is
 different: IoU 0.58 on the training pages and 0.77 held out, by hand, and
 the cause is the architecture, not the weights: with exact Lab and a 31x31
 mean in place of the median, the IoU is 0.59 on the training pages
@@ -716,7 +745,7 @@ repository with the pages; `nn/stems/session.json` keeps its summary.
 
 **Which way it went.** The written stem misses the test by far, so, as
 §11.2 says, **the stem is trained**. But the trained stem misses the test
-too (dark ink 97.8%, rules 98.4%, no stamp ink at all), while the stem
+too (IoU 0.85 for dark ink, 0.81 for rules, no stamp ink at all), while the stem
 written by hand from the same source passes it, training pages and held
 out, with IoU 0.99 on dark ink and rules. So the test is passable and the
 rules can be written into these weights; what failed is the writer (the
@@ -764,6 +793,42 @@ its place starts at nought for one.
   dark ink alone there. Not a bug, but the stamp search's colour cue is
   absent for these forms (KIEMS scans, from the Dropbox archive and the
   portal alike).
+
+**Fixed after the review of 9 November** (each with a test in `nn/tests/`
+that failed before the fix):
+
+- *The sandbox did not confine the model's code.* A cell could add `/` to
+  the audit hook's allow-list through a tool's `__globals__` and read the
+  corpus, which every user could read; and a cell could plant a link at
+  `start.npz` and exit, so that the root parent wrote through it and gave
+  the target to `nobody`. Now everything the hook decides by is bound
+  inside it, out of the cell's reach, and the ways to reach it (the
+  collector's object lists, frames, tracing, signal handlers, other
+  interpreters, new hooks) are refused; the parent never writes into a
+  folder the kernel's user has had (each start gets a new folder, written
+  before it is handed over), reads the kernel's files by descriptor without
+  following links, and checks every line the kernel writes (a forged or
+  broken line restarts the kernel instead of being believed or crashing
+  the session). The pages' folders are owner-only (`rfpii dataset ink`,
+  `build` and `synth` make them so; a session refuses an ink set of
+  personal data that other users can read; nn/README.md has `chmod 700`
+  for the data root), so `nobody` can't read them even past the hook. The
+  hook stays a second layer: numpy can rewrite the process's own memory.
+- *Without root, the sandbox ran with no isolation.* It now refuses to
+  start, unless `--unsafe-no-isolation` (`unsafe_no_isolation=True`) is
+  given, for tests and development, and the log records it.
+- *Probe samples carried positions.* Their seed was the probe's number, so
+  with a stem that marks every pixel, 400 probes of 256 samples placed
+  about 820,000 pixel values on a page (a test put 6,990 of a small page's
+  12,288 back in place). Probes now return statistics only (quantiles and
+  counts, each over at least 256 pixels), and at most 50,000 numbers a
+  session (under 2% of one page's values at 1,280 px).
+- *The test measured little*: it was 99% agreement; it is now IoU per
+  output (§11.2).
+
+Not done: a mount namespace, seccomp and limits on processes and CPU for
+the kernel; the scores re-run on the real pages under the new test (the
+verdicts follow from the IoUs kept, above).
 
 ## 13. Open decisions
 

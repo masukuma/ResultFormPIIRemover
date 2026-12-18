@@ -8,11 +8,12 @@ import unittest
 
 import numpy as np
 
-from rfpii_nn import inkset, session, stem
+from rfpii_nn import inkset, sandbox, session, stem, wsp
 
 from .helpers import TempDir, fake_inkset
 
 HAVE_TORCH = importlib.util.find_spec("torch") is not None
+UNISOLATED = not all(sandbox.isolation_available().values())  # tests only: no isolation where there is none
 
 
 class PromptTest(unittest.TestCase):
@@ -66,7 +67,7 @@ class StubSessionTest(unittest.TestCase):
             "submit(W, 'grey, and nothing marked')\n```\nDONE",
         ]
         backend = session.StubBackend(replies)
-        s = session.Session(backend, self.sets, self.out, tries=5, hours=0.5)
+        s = session.Session(backend, self.sets, self.out, tries=5, hours=0.5, unsafe_no_isolation=UNISOLATED)
         summary = s.run()
         self.assertEqual(summary["end"], "done")
         self.assertEqual((summary["turns"], summary["tries_used"]), (4, 1))
@@ -93,7 +94,8 @@ class StubSessionTest(unittest.TestCase):
             b = [-50.0, 50.0, -50.0][turn] if turn < 3 else 0.0
             return f"```python\nW['dark.b'][0] = {b}\nprint(try_run(W)['try'])\n```"
 
-        s = session.Session(session.StubBackend(replies), self.sets, self.out, tries=3, hours=0.5, max_turns=5)
+        s = session.Session(session.StubBackend(replies), self.sets, self.out, tries=3, hours=0.5, max_turns=5,
+                            unsafe_no_isolation=UNISOLATED)
         summary = s.run()
         self.assertEqual(summary["tries_used"], 3)
         self.assertEqual(summary["answer"], "best test run (nothing was submitted)")
@@ -103,6 +105,75 @@ class StubSessionTest(unittest.TestCase):
         self.assertEqual(float(w["dark.b"][0]), 50.0 if best["try"] == 2 else -50.0)
         # after the last run, the model is told to submit
         self.assertTrue(np.isfinite(summary["seconds"]))
+
+
+@unittest.skipUnless(HAVE_TORCH, "PyTorch not installed")
+class ProbeLeakTest(unittest.TestCase):
+    """H7: what probes return can't be put back together into a page, however
+    many there are, and a session's probes return few numbers in all."""
+
+    def setUp(self):
+        self.tmp = TempDir()
+        d = self.tmp.__enter__()
+        self.sets = inkset.open_sets([fake_inkset(os.path.join(d, "ink"), n=3)])
+        self.s = session.Session(session.StubBackend([]), self.sets, os.path.join(d, "s"), unsafe_no_isolation=UNISOLATED)
+        self.s.sandbox.cleanup()  # the tool handlers are called directly, as the sandbox would
+        # a blank stem's activations (every channel 0, nothing marked), without PyTorch's time per page
+        self.run_torch = wsp.run_torch
+        wsp.run_torch = lambda w, rgb, keep=(): {c: np.zeros(rgb.shape[:2], np.float32) for c in [*keep, *stem.OUTPUTS]}
+
+    def tearDown(self):
+        wsp.run_torch = self.run_torch
+        self.s.log_f.close()
+        self.s.md.close()
+        self.tmp.__exit__()
+
+    def test_samples_carry_no_positions(self):
+        page = self.s.pages.images[0]
+        h, w = page.shape[:2]
+        flat = page.reshape(-1, 3)
+        blank = stem.zeros()  # marks nothing, so "nostem:stamp" is every pixel of the page
+        placed, seen = {}, []
+        for k in range(1, 41):
+            # the old API asked for samples; the probe's number was the seed of the pixels it picked
+            r = self.s._probe({"pages": [0], "channels": ["R", "G", "B"], "where": "nostem:stamp", "samples": 256}, blank)
+            seen.append(r)
+            vals = r[0].get("samples") or {}
+            if vals:
+                idx = np.random.default_rng(k).choice(np.arange(h * w), size=min(256, h * w), replace=False)
+                for j, pos in enumerate(idx[: len(vals["R"])]):
+                    placed[int(pos)] = (vals["R"][j], vals["G"][j], vals["B"][j])
+        right = sum(1 for pos, v in placed.items() if tuple(float(x) for x in flat[pos]) == v)
+        self.assertEqual(right, 0, f"{right} of {h * w} pixels put back in place")
+
+        def lists(x):
+            if isinstance(x, dict):
+                return [y for v in x.values() for y in lists(v)]
+            if isinstance(x, list):
+                return [x] + [y for v in x for y in lists(v)]
+            return []
+        for r in seen:
+            self.assertNotIn("samples", r[0])
+            self.assertLessEqual(max(len(x) for x in lists(r[0])), 4)  # (tp, fp, fn, tn): nothing per pixel
+        self.assertEqual(seen[0], seen[-1])  # the same probe twice: the same statistics, nothing new to gather
+
+    def test_a_session_probes_few_numbers_in_all(self):
+        every = list(stem.channels())
+        total, refused = 0, False
+        for _ in range(400):
+            try:
+                r = self.s._probe({"pages": [0, 1] * 4, "channels": every, "where": "nostem:dark"}, stem.zeros())
+            except RuntimeError as e:
+                self.assertIn("left", str(e))
+                refused = True
+                break
+            total += wsp.count_values(r)
+        self.assertTrue(refused)
+        self.assertLessEqual(total, wsp.PROBE_VALUES)
+        self.assertEqual(self.s.probe_values, total)
+        self.assertLess(wsp.PROBE_VALUES, 0.02 * 1280 * 905 * 3)  # under 2% of one page's values, at 1,280 px
+        with self.assertRaises(ValueError):
+            self.s._probe({"pages": list(range(9)), "channels": ["R"]}, stem.zeros())
 
 
 if __name__ == "__main__":

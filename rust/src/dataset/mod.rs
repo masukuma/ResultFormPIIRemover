@@ -188,6 +188,16 @@ pub struct Writer {
     pub meta: Option<Value>,
 }
 
+/// Make a folder of pages (and its parents) readable by its owner alone
+/// (0700): datasets and ink sets of real forms are personal data, and the
+/// weight-space sandbox's user (`nobody`) must not be able to read them.
+pub fn owner_only(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
 impl Writer {
     pub fn open(dir: &Path, kind: &str, append: bool) -> Result<Writer> {
         let mut existing = Vec::new();
@@ -203,6 +213,7 @@ impl Writer {
             existing = read_index(dir)?;
             meta = Some(m);
         }
+        owner_only(dir)?;
         for sub in ["pages", "labels", "masks"] {
             std::fs::create_dir_all(dir.join(sub))?;
         }
@@ -318,6 +329,10 @@ mod tests {
         assert!(Writer::open(&d, "synthetic", false).is_err());
         let d2 = crate::testutil::tmpdir("writer2");
         let w = Writer::open(&d2, "synthetic", false).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&d2).unwrap().permissions().mode() & 0o777, 0o700); // owner-only
+        }
         let labels = json!({"schema": LABELS_SCHEMA, "split_key": "seed:1", "page": {"kind": "blank", "held": false}, "boxes": []});
         let line = write_page(&d2, &PageOut { id: "a".into(), image: vec![1, 2, 3], ext: "png", mask: None, labels }).unwrap();
         w.finish(vec![line], json!({}), false, "exact", vec![]).unwrap();

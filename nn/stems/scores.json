@@ -5,6 +5,21 @@
   "held_out": 32
  },
  "note": "agreement and IoU of each mask against the pipeline (rfpii dataset ink), at 1,280 px; groups: 2013 Forms 34 (scans), 2022 Forms 34A (KIEMS), 2022 Forms 34B, synthetic",
+ "test_note": "Measured on 9 November 2026 under the earlier test, 99% agreement on every mask (passes_99). The test is now each output's IoU over the training pages at least 0.5 for stamp ink and 0.95 for dark ink and rules (nn/rfpii_nn/inkset.py THRESHOLDS, NEURAL.md section 11.2). It depends on the IoUs alone, which are kept here, so its verdicts follow from them exactly: written: fails on the training pages (fails held out); hand: passes on the training pages (passes held out); trained: fails on the training pages (fails held out). The scores were not re-run under the new test: the 58 real pages are not on the machine it was changed on. Re-score with python3 -m rfpii_nn.wsp score STEM --ink A --ink B --json ... where they are. The 48 synthetic pages were made again and re-scored: scores-synthetic.json.",
+ "passes": {
+  "written": {
+   "train": false,
+   "held": false
+  },
+  "hand": {
+   "train": true,
+   "held": true
+  },
+  "trained": {
+   "train": false,
+   "held": false
+  }
+ },
  "stems": {
   "written": {
    "file": "written.npz",

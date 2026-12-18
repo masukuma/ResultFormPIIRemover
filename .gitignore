@@ -24,3 +24,15 @@ dist/
 # datasets and the gold set of the local networks (nn/README.md): never commit
 nn/data/
 gold/
+
+# a weight-space session's folder (nn/README.md, "A session"): its log, transcript and tries hold what the
+# model printed and the scores of pages that may be personal data; keep the folder with the pages, never commit it
+session.jsonl
+transcript.md
+kernel.log
+tries/
+nn/sessions/
+# weights: only the stems in nn/stems/ are committed, each on its own
+*.npz
+!nn/stems/*.npz
+*.onnx

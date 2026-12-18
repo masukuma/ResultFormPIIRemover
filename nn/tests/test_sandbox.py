@@ -19,7 +19,8 @@ class SandboxTest(unittest.TestCase):
             cls.calls.append(w)
             return {"agreement": 0.5, "note": args.get("note")}
 
-        cls.sb = sandbox.Sandbox(stem.zeros(), {"try": fake_try, "budget": lambda a, w: 7}, timeout=15)
+        cls.sb = sandbox.Sandbox(stem.zeros(), {"try": fake_try, "budget": lambda a, w: 7}, timeout=15,
+                                 unsafe_no_isolation=not all(sandbox.isolation_available().values()))
 
     @classmethod
     def tearDownClass(cls):
@@ -71,7 +72,7 @@ class SandboxTest(unittest.TestCase):
         self.assertEqual(r["out"].strip(), "2.0")  # the kernel came back with W as kept
 
     def test_isolation_is_reported(self):
-        self.assertEqual(set(self.sb.isolation), {"netns", "nobody"})
+        self.assertEqual(set(self.sb.isolation), set(sandbox.LAYERS))
         if os.geteuid() == 0 and self.sb.isolation["nobody"]:
             r = self.run_cell("import os; print(os.getuid())")
             self.assertEqual(r["out"].strip(), str(sandbox.NOBODY))

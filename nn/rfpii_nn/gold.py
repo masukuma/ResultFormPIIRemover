@@ -132,7 +132,8 @@ def plan(gold, references=(), size=DEFAULT_SIZE, synthetic_seed=GOLD_SEED, synth
          templates="templates", profile="mixed"):
     """Write or extend `gold/plan.json`. An existing plan keeps its pages and
     its synthetic seeds; pages are only added."""
-    os.makedirs(gold, exist_ok=True)
+    os.makedirs(gold, mode=0o700, exist_ok=True)
+    os.chmod(gold, 0o700)  # its reference pages are personal data: owner-only (nn/README.md)
     old = load_plan(gold) if os.path.exists(plan_path(gold)) else None
     datasets = []
     for r in references:

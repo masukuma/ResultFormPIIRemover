@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -78,10 +79,11 @@ it computes three outputs, each a value per pixel; a pixel is marked where the o
   rule_len is 32.
 The median filter and the local thresholds can't be reproduced exactly by convolutions: approximate them.
 
-THE GOAL: write weights so that each output agrees with the pipeline's own mask, pixel by pixel, on the training
-pages. The test passes when every output agrees on at least 99% of the pixels. Ink is a small share of a page
-(dark about 14%, rule 7%, stamp 0.5%), so 99% agreement alone says little: also make the IoU of each output's
-ink (marked pixels shared with the pipeline / marked by either) as high as you can.
+THE GOAL: write weights so that each output marks the same pixels as the pipeline's own mask on the training
+pages. The test is each output's IoU over the training pages (pixels both mark / pixels either marks); it passes
+when every output's IoU is at least its threshold: {test}. Agreement (the share of pixels where the two agree)
+is reported too but says little: ink is a small share of a page (dark about 14%, rule 7%, stamp 0.5%), so a
+stamp output that marks nothing agrees on 99.5% of the pixels, with IoU 0.
 
 THE SANDBOX (numpy only; no files outside your folder, no network, no other programs). Defined for you:
 - W: dict of the current weights, numpy float32 arrays: W["<layer>.w"], W["<layer>.b"]. It starts {start}.
@@ -93,13 +95,15 @@ THE SANDBOX (numpy only; no files outside your folder, no network, no other prog
 - forward(W, rgb, keep=None) -> {{channel: (H, W) array}}: run the stem (the numpy reference) on an image you
   make yourself, rgb (H, W, 3) 0-255, e.g. a 64x64 test card; keep="all" returns every channel.
 - try_run(W, note="") -> dict: ONE TEST RUN, scored on a copy of W against the pipeline's masks on the {pages}
-  training pages: each output's agreement, iou, recall, precision, IoU by group of pages, and runs left. You have
-  {tries} test runs in all; each takes about {try_s} s. Use them to measure, not to search blindly.
-- probe(W, pages, channels, where=None, samples=0) -> list: numbers on chosen training pages (not counted):
-  each channel's quantiles, mean and share above 0.5; the outputs' counts (tp, fp, fn, tn) against the pipeline;
-  with where="fn:stamp" (tp, fp, fn, tn, pipe, nopipe, stem or nostem, ':', an output) and samples (at most
-  256), the channels' values at that many such pixels, picked at random, without their positions. You never see a
-  page: only numbers. Pages: {listing}.
+  training pages: each output's iou, recall, precision and agreement, whether it passes, IoU by group of pages,
+  and runs left. You have {tries} test runs in all; each takes about {try_s} s. Use them to measure, not to search
+  blindly.
+- probe(W, pages, channels, where=None) -> list: statistics on chosen training pages (at most {probe_pages} a call;
+  not counted as test runs, but all of a session's probes together return at most {probe_values} numbers): for
+  each page, each channel's quantiles, mean and share above 0.5; the outputs' counts (tp, fp, fn, tn) against the
+  pipeline; with where="fn:stamp" (tp, fp, fn, tn, pipe, nopipe, stem or nostem, ':', an output), how many such
+  pixels there are and each channel's quantiles over just those (when there are at least {probe_min}). You never
+  see a page or a pixel: only statistics. Pages: {listing}.
 - diff(A, B) -> str: which weights differ; blank() -> a stem of zeros; budget() -> test runs left.
 - submit(W, reasons): hand in your stem with your reasons. The last one submitted is your answer.
 
@@ -152,7 +156,8 @@ def listing_text(pages):
 
 def system_prompt(pages, tries, start_name, try_s, answer=1800):
     goal = GOAL.format(n=stem.n_weights(), nl=len(stem.LAYERS), start=start_name, pages=len(pages), tries=tries,
-                       try_s=try_s, listing=listing_text(pages), answer=answer)
+                       try_s=try_s, listing=listing_text(pages), answer=answer, test=", ".join(f"{k} {v:g}" for k, v in inkset.THRESHOLDS.items()),
+                       probe_pages=wsp.PROBE_PAGES, probe_values=f"{wsp.PROBE_VALUES:,}", probe_min=wsp.PROBE_MIN_PIXELS)
     arch = wsp.text(stem.zeros()) if start_name == "with every weight 0" else None
     return (goal + "\nTHE PIPELINE'S SOURCE (Rust; the masks you are scored against are ink_bits of each page):\n```rust\n"
             + source_text() + "\n```\n\n" + OPENCV + "\nTHE ARCHITECTURE, as the printer shows it"
@@ -345,23 +350,26 @@ def done_of(reply):
 
 class Session:
     def __init__(self, backend, sets, out, tries=50, hours=4.0, max_turns=120, start=None, think=400, answer=1800,
-                 cell_timeout=900.0, isolation="auto", compact_at=0.8):
+                 cell_timeout=900.0, unsafe_no_isolation=False, compact_at=0.8):
+        inkset.check_private(sets)  # pages of personal data the sandbox's user could read: no session
         self.backend = backend
-        self.out = Path(out)
-        (self.out / "tries").mkdir(parents=True, exist_ok=True)
+        self.start_w = stem.clean(start) if start is not None else stem.zeros()
+        self.start_name = "with every weight 0" if start is None else "from the weights given"
+        self.submitted = None
+        self.probes = 0
+        self.probe_values = 0
+        # without its isolation (and no loud opt-in) the sandbox refuses, before anything is loaded or written
+        self.sandbox = sandbox.Sandbox(self.start_w, {"try": self._try, "probe": self._probe, "submit": self._submit,
+                                                      "budget": lambda a, w: self.budget.left},
+                                       timeout=cell_timeout, unsafe_no_isolation=unsafe_no_isolation)
+        self.out = inkset.owner_only(out)  # the log holds the model's output and the pages' scores
+        (self.out / "tries").mkdir(exist_ok=True)
         self.log_f = open(self.out / "session.jsonl", "a")
         self.md = open(self.out / "transcript.md", "a")
         self.pages = wsp.Pages(sets, "train")
         self.budget = wsp.Budget(self.pages, tries, log=self.log)
         self.hours, self.max_turns, self.think, self.answer = hours, max_turns, think, answer
         self.compact_at = compact_at
-        self.start_w = stem.clean(start) if start is not None else stem.zeros()
-        self.start_name = "with every weight 0" if start is None else "from the weights given"
-        self.submitted = None
-        self.probes = 0
-        self.sandbox = sandbox.Sandbox(self.start_w, {"try": self._try, "probe": self._probe, "submit": self._submit,
-                                                      "budget": lambda a, w: self.budget.left},
-                                       timeout=cell_timeout, isolation=isolation)
 
     def log(self, ev):
         ev = {"t": round(time.time() - self.t0, 1) if hasattr(self, "t0") else 0.0, **ev}
@@ -382,12 +390,18 @@ class Session:
         return r
 
     def _probe(self, args, w):
-        pages = list(args.get("pages") or [])[:8]
         self.probes += 1
         if self.probes > 400:
             raise RuntimeError("no more probes this session")
-        r = wsp.probe(w, self.pages, pages, args.get("channels") or [], args.get("where"), args.get("samples", 0), seed=self.probes)
-        self.log({"event": "probe", "args": args, "pages": pages})
+        left = wsp.PROBE_VALUES - self.probe_values
+        r = wsp.probe(w, self.pages, list(args.get("pages") or []), list(args.get("channels") or []), args.get("where"))
+        n = wsp.count_values(r)
+        if n > left:
+            raise RuntimeError(f"this probe would return {n:,} numbers and the session's probes have {left:,} left: "
+                               "ask for fewer pages or channels")
+        self.probe_values += n
+        self.log({"event": "probe", "args": {k: args.get(k) for k in ("pages", "channels", "where")}, "values": n,
+                  "values_left": left - n})
         return r
 
     def _submit(self, args, w):
@@ -409,8 +423,8 @@ class Session:
         b = self.budget.best()
         best = ""
         if b:
-            best = " Best test run so far: #{} ({}).".format(
-                b["try"], ", ".join(f"{n} {b[n]['agreement']*100:.2f}% / IoU {b[n]['iou']:.3f}" for n in stem.OUTPUTS))
+            best = " Best test run so far: #{} ({}{}).".format(
+                b["try"], ", ".join(f"{n} IoU {b[n]['iou']:.3f}" for n in stem.OUTPUTS), ", passes" if b["passes"] else "")
         left_h = self.hours - (time.time() - self.t0) / 3600
         zero = zero_layers(self.sandbox.weights)
         status = (f"Layers of W still all zero ({len(zero)} of {len(stem.LAYERS)}): {', '.join(zero)}." if zero
@@ -425,7 +439,7 @@ class Session:
 
     def _summary_message(self):
         """After the context is renewed: where the session stands."""
-        rows = [f"#{h['try']}: " + ", ".join(f"{n} {h[n]['agreement']*100:.2f}%/{h[n]['iou']:.3f}" for n in stem.OUTPUTS)
+        rows = [f"#{h['try']}: " + ", ".join(f"{n} IoU {h[n]['iou']:.3f}" for n in stem.OUTPUTS)
                 + (f"  ({h['note']})" if h["note"] else "") for h in self.budget.history]
         return ("The conversation so far was cleared to free memory; the sandbox kept its state (W and your variables). "
                 "Test runs so far:\n" + ("\n".join(rows) or "none") + "\n\nW now:\n" + wsp.text(self.sandbox.weights)
@@ -437,7 +451,7 @@ class Session:
         sysmsg = system_prompt(self.pages, self.budget.total, self.start_name, t_try, self.answer)
         self.log({"event": "start", "model": self.backend.name, "tries": self.budget.total, "hours": self.hours,
                   "pages": len(self.pages), "weights": stem.n_weights(), "isolation": self.sandbox.isolation,
-                  "think": self.think, "answer": self.answer})
+                  "unsafe_no_isolation": self.sandbox.unsafe, "think": self.think, "answer": self.answer})
         self.log({"event": "prompt", "role": "system", "text": sysmsg})
         self.note("system", sysmsg)
         first = ("Begin. Write the stem's weights, a few layers per reply, in the order of SPEC; check each with forward() "
@@ -518,7 +532,8 @@ class Session:
             "prompt_tokens": stats["prompt_tokens"], "gen_tokens": stats["gen_tokens"],
             "prompt_tok_per_s": round(stats["prompt_tokens"] / stats["prompt_seconds"], 1) if stats["prompt_seconds"] else None,
             "gen_tok_per_s": round(stats["gen_tokens"] / stats["gen_seconds"], 2) if stats["gen_seconds"] else None,
-            "context_renewals": stats["renewals"], "isolation": self.sandbox.isolation, "kernel_restarts": self.sandbox.restarts,
+            "context_renewals": stats["renewals"], "isolation": self.sandbox.isolation,
+            "unsafe_no_isolation": self.sandbox.unsafe, "kernel_restarts": self.sandbox.restarts, "probe_values": self.probe_values,
             "tries": [{k: v for k, v in h.items() if k != "weights"} for h in self.budget.history],
         }
         (self.out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
@@ -546,11 +561,21 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--start", help="weights to start from (default: every weight 0)")
     ap.add_argument("--cell-timeout", type=float, default=900.0)
+    ap.add_argument("--unsafe-no-isolation", action="store_true",
+                    help="run the model's code even where the sandbox can't be isolated (not root, no unshare or "
+                         "setpriv): for tests and development on pages that are not personal data only")
     a = ap.parse_args(argv)
     sets = inkset.open_sets(a.ink)
     backend = LlamaBackend(a.model, n_ctx=a.ctx, threads=a.threads, seed=a.seed) if a.model else StubBackend(json.loads(Path(a.stub).read_text()))
-    s = Session(backend, sets, a.out, tries=a.tries, hours=a.hours, max_turns=a.turns, think=a.think, answer=a.answer,
-                start=stem.load(a.start) if a.start else None, cell_timeout=a.cell_timeout)
+    try:
+        s = Session(backend, sets, a.out, tries=a.tries, hours=a.hours, max_turns=a.turns, think=a.think, answer=a.answer,
+                    start=stem.load(a.start) if a.start else None, cell_timeout=a.cell_timeout,
+                    unsafe_no_isolation=a.unsafe_no_isolation)
+    except (sandbox.SandboxError, PermissionError) as e:
+        ap.error(str(e))
+    if s.sandbox.unsafe:
+        print("WARNING: the sandbox is NOT isolated (--unsafe-no-isolation): the model's code runs with this user's "
+              "rights and network", file=sys.stderr)
     summary = s.run()
     print(json.dumps({k: v for k, v in summary.items() if k != "tries"}, indent=1))
 
