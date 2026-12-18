@@ -28,6 +28,7 @@ pub struct AppState {
     pub metrics: Arc<Metrics>,
     pub key_limits: Arc<Limiter>,
     pub ip_limits: Arc<Limiter>,
+    pub library_limits: Arc<Limiter>,
     pub http: reqwest::Client,
     pub verify_slots: Arc<Semaphore>,
     pub prices: Arc<Prices>,
@@ -44,7 +45,7 @@ impl AppState {
             cfg.rfpii_bin = std::path::absolute(&cfg.rfpii_bin)?;
         }
         crate::problem::set_type_base(&cfg.problem_type_base);
-        for d in ["files", "jobs", "tmp"] {
+        for d in ["files", "jobs", "tmp", "library"] {
             std::fs::create_dir_all(cfg.data_dir.join(d)).with_context(|| format!("creating {}", cfg.data_dir.join(d).display()))?;
         }
         let db = Db::open(&cfg.db_path())?;
@@ -58,6 +59,7 @@ impl AppState {
             prices: Arc::new(Prices::from_config(&cfg)?),
             key_limits: Arc::new(Limiter::new("per-key", cfg.rate_limit_per_sec, cfg.rate_limit_burst)),
             ip_limits: Arc::new(Limiter::new("per-ip", cfg.public_rate_limit_per_sec, cfg.public_rate_limit_burst)),
+            library_limits: Arc::new(Limiter::new("library", cfg.library_rate_limit_per_sec, cfg.library_rate_limit_burst)),
             verify_slots: Arc::new(Semaphore::new(cfg.verify_concurrency.max(1))),
             cfg: Arc::new(cfg),
             db,

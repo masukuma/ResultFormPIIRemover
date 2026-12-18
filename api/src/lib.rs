@@ -15,6 +15,7 @@ pub mod db;
 pub mod http;
 pub mod ids;
 pub mod jobs;
+pub mod library;
 pub mod metrics;
 pub mod problem;
 pub mod purchases;

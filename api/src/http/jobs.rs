@@ -41,6 +41,7 @@ pub async fn create(State(s): State<AppState>, Extension(caller): Extension<Call
     validate(&s, &req)?;
     let account = load_account(&s, &caller).await?;
     ready(&account, &req)?;
+    library_allowed(&s, &account, &req)?;
     let files = load_files(&s, &caller, &req.file_ids).await?;
     let job_id = crate::ids::new_id("job");
     let paths = JobPaths::new(&s.cfg.data_dir, &caller.account_id, &job_id);
@@ -163,6 +164,19 @@ fn ready(account: &Account, req: &JobRequest) -> ApiResult<()> {
     Ok(())
 }
 
+/// 403 when the job asks to publish in the library and the account may not.
+fn library_allowed(s: &AppState, account: &Account, req: &JobRequest) -> ApiResult<()> {
+    if req.library && !crate::library::may_publish(&s.cfg, &account.id) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            Some("library-not-allowed"),
+            "Library publishing not allowed",
+            "this account may not publish in the public library; the operator allows it (LIBRARY_PUBLISHERS)",
+        ));
+    }
+    Ok(())
+}
+
 /// The files named, which must be the account's and not deleted.
 async fn load_files(s: &AppState, caller: &Caller, ids: &[String]) -> ApiResult<Vec<FileRow>> {
     let (account, ids) = (caller.account_id.clone(), ids.to_vec());
@@ -211,8 +225,8 @@ async fn prepare_and_insert(
     write_job_files(s, account, req, &counted, paths).map_err(|e| ApiError::internal(&e))?;
     let now = s.clock.now();
     let warnings = warnings(s, account, req, now);
-    let stored =
-        json!({"file_ids": req.file_ids, "instructions": req.instructions, "policy": req.policy, "per_page": per_page.map(|p| p.name()), "held_pages": account.held_pages});
+    let stored = json!({"file_ids": req.file_ids, "instructions": req.instructions, "policy": req.policy, "per_page": per_page.map(|p| p.name()),
+                        "held_pages": account.held_pages, "library": req.library});
     let (s2, account, job_id, key, hash) = (s.clone(), account.clone(), job_id.to_string(), key.map(String::from), hash.to_string());
     let (webhook, metadata) = (req.webhook_url.clone(), req.metadata.clone());
     db(s, move |c| {

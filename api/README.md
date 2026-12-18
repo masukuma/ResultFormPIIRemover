@@ -126,6 +126,11 @@ Each setting is an environment variable and a flag of the same name
 | `REQUEST_TIMEOUT_SECS` | `300` | an HTTP request's time limit |
 | `RATE_LIMIT_PER_SEC`, `RATE_LIMIT_BURST` | `10`, `60` | the token bucket of each API key |
 | `PUBLIC_RATE_LIMIT_PER_SEC`, `PUBLIC_RATE_LIMIT_BURST` | `0.2`, `10` | the token bucket of each IP address on the public routes |
+| `LIBRARY_PUBLISHERS` | none (library empty) | accounts (ids, or `*`) whose jobs may publish their released forms in the public library (`"library": true`) |
+| `LIBRARY_PAGES` | `original` | what the library's reader shows: `original` (the forms as submitted, personal data included) or `redacted`; the download is always the redacted PDF |
+| `LIBRARY_TITLE` | `Results library` | the library's name, at the top of its pages |
+| `LIBRARY_PAGE_WIDTH` | `1400` | width of the library's page images, px (400 to 4000) |
+| `LIBRARY_RATE_LIMIT_PER_SEC`, `LIBRARY_RATE_LIMIT_BURST` | `5`, `120` | the token bucket of each IP address on the library's pages, images and JSON |
 | `TRUST_FORWARDED_FOR` | `false` | take the client's address from the last `X-Forwarded-For` entry (behind a proxy only) |
 | `CORS_ALLOW_ORIGINS` | none (CORS off) | origins browsers may call the API from |
 | `ADMIN_TOKEN` | none (routes off) | the token of `/v1/admin/*` |

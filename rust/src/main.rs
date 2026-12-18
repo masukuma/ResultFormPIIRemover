@@ -78,6 +78,9 @@ enum Cmd {
     Diagnose(cli_job::DiagnoseArgs),
     /// Run a whole redaction job, in phases, to a report (HARNESS.md)
     Job(cli_job::JobArgs),
+    /// Page images as a viewer shows them: of a file, or of a job's
+    /// published forms and their originals (the API's library reader)
+    Pages(cli_job::PagesArgs),
     /// A leak on a job's released form: withdraw it and record the incident
     JobIncident(cli_job::IncidentArgs),
     /// Create a self-signed certificate for digitally signing the PDFs
@@ -990,6 +993,7 @@ fn main() {
         Cmd::HeldView(a) => cli_job::held_view(a),
         Cmd::Diagnose(a) => cli_job::diagnose(a),
         Cmd::Job(a) => cli_job::run_job(a),
+        Cmd::Pages(a) => cli_job::pages(a),
         Cmd::JobIncident(a) => cli_job::incident(a),
         Cmd::Certgen(a) => cmd_certgen(a),
         Cmd::Preview { template, output } => cmd_preview(&template, &output),

@@ -240,3 +240,53 @@ pub fn incident(a: IncidentArgs) -> Result<i32> {
     }
     Ok(0)
 }
+
+#[derive(Args)]
+pub struct PagesArgs {
+    /// A PDF or image file: its pages (not with --published)
+    #[arg(required_unless_present = "published", conflicts_with = "published")]
+    pub file: Option<String>,
+    /// Only this page of FILE (from 1)
+    #[arg(long, requires = "file")]
+    pub page: Option<usize>,
+    /// A job's published folder: for every form in it (each .manifest.json
+    /// beside its .pdf), the pages of the redacted PDF and of its original
+    #[arg(long, requires = "inputs")]
+    pub published: Option<PathBuf>,
+    /// The folder the job read, where each form's original is found by its
+    /// manifest (with --published)
+    #[arg(long, requires = "published")]
+    pub inputs: Option<PathBuf>,
+    /// Folder the images are written to (p001.jpg, t001.jpg, ...)
+    #[arg(long)]
+    pub out: PathBuf,
+    /// Width of a page image, px (an image narrower than this isn't enlarged)
+    #[arg(long, default_value_t = 1400, value_parser = clap::value_parser!(u32).range(100..=4000))]
+    pub width: u32,
+    /// Width of a thumbnail, px
+    #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(u32).range(40..=800))]
+    pub thumb: u32,
+    /// JPEG quality
+    #[arg(long, default_value_t = 82, value_parser = clap::value_parser!(i32).range(30..=100))]
+    pub quality: i32,
+}
+
+/// `rfpii pages`: page images as a viewer shows them, and JSON saying
+/// what was written. Exit 0, or 1 if a published form's pages could not
+/// be made (its record says why).
+pub fn pages(a: PagesArgs) -> Result<i32> {
+    use rfpii::pages;
+    let s = pages::Sizes { width: a.width, thumb: a.thumb, quality: a.quality };
+    if let (Some(published), Some(inputs)) = (&a.published, &a.inputs) {
+        let forms = pages::published_pages(published, inputs, &a.out, s)?;
+        let failed = forms.iter().filter(|f| f.get("error").is_some()).count();
+        println!("{}", serde_json::to_string_pretty(&json!({"schema": "rfpii/pages/1", "forms": forms, "failed": failed}))?);
+        return Ok(if failed > 0 { 1 } else { 0 });
+    }
+    let file = a.file.as_deref().unwrap_or_default();
+    let data = rfpii::io::read_bytes(file)?;
+    let shown = pages::shown_pages(file, &data, a.page, a.width)?;
+    let written = pages::write_pages(&shown, &a.out, s)?;
+    println!("{}", serde_json::to_string_pretty(&json!({"schema": "rfpii/pages/1", "pages": written}))?);
+    Ok(0)
+}

@@ -13,7 +13,7 @@ the `rfpii` binary as a subprocess and does not link it.
 
 Contents: [Architecture](#architecture) · [Resources](#resources) ·
 [Authentication](#authentication) · [Endpoints](#endpoints) ·
-[Job lifecycle](#job-lifecycle) · [Webhooks](#webhooks) ·
+[Job lifecycle](#job-lifecycle) · [The library](#the-library) · [Webhooks](#webhooks) ·
 [Free forms, packages and billing](#free-forms-packages-and-billing) · [Rate limits](#rate-limits) ·
 [Errors](#errors) · [Security and privacy](#security-and-privacy) ·
 [Legal points](#legal-points) · [Deployment](#deployment) ·
@@ -65,9 +65,10 @@ serves what `rfpii job` put in `public/`.
 |---|---|---|
 | Account | `acct_…` | A customer: its free forms and form credits, its controller record and DPIA, its settings |
 | API key | `key_…` | `rfpii_live_…`, with scopes; only its SHA-256 and prefix are stored |
-| File | `file_…` | An uploaded PDF, JPEG, PNG, TIFF or zip, stored by id; never served back |
+| File | `file_…` | An uploaded PDF, JPEG, PNG, TIFF or zip, stored by id; never served back (the library may show page images of the originals it publishes: [The library](#the-library)) |
 | Job | `job_…` | One run of `rfpii job` on some files: status, forms, what they counted against, outputs |
 | Purchase | `pur_…` | Packages bought: by Stripe Checkout, or paid otherwise and recorded by the operator; its lines (packages, card fee, VAT on each), total and status |
+| Library document | `doc_…` | A released form a publishing account's job put in the public library: its page images, redacted PDF and manifest, what it is and where from, its reads and downloads |
 | Usage record | `usage_…` | The forms a settled job counted: how many were free, how many credits |
 | Webhook delivery | `msg_…` | One event to one URL, with every attempt |
 
@@ -205,6 +206,9 @@ required.
 - `webhook_url`: this job's events go here instead of the account's URL. It
   needs the account's signing secret.
 - `metadata`: a JSON object of at most 8 KiB, kept with the job.
+- `library`: `true` publishes the forms the job releases in the public
+  library ([The library](#the-library)). The account must be in
+  `LIBRARY_PUBLISHERS`, else `403` (`library-not-allowed`).
 
 On creation the server counts the forms (`rfpii inventory --json`), checks
 them against the account's free forms and credits (`402`, see
@@ -297,6 +301,28 @@ Runs `rfpii verify PDF --manifest M [--original O] [--pubkey K] [--ledger L]`
 and returns `{verified, checks: [{ok, text}], notes, result}`. No key is
 needed, it is free, and it is limited per IP address: anyone can check a
 published form. The files are deleted when the check ends.
+
+### Library (public)
+
+```bash
+# Search: every word must match, as a prefix; narrow by form, county (001 to
+# 047) and year; by relevance or newest first; limit 1 to 100, offset to 10000
+curl -s "$API/v1/library?q=garissa&form=34A&year=2022&sort=date&limit=20&offset=0"
+curl -s $API/v1/library/doc_019a…
+
+# The redacted PDF (the only file of a form anyone can download), its manifest
+curl -sOJ $API/library/doc_019a…/download
+curl -s $API/library/doc_019a…/manifest.json
+
+# Take a form down: its publisher (scope jobs:write), or the operator
+curl -s -X DELETE $API/v1/library/doc_019a… -H "Authorization: Bearer $KEY"
+curl -s -X DELETE "$API/v1/admin/library/doc_019a…?reason=a%20complaint" -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+The list is `{data, total, has_more, next_offset, facets: {form, county,
+year}}`, each facet the matching forms' counts (ignoring its own filter).
+In a browser, `/library` is the search and `/library/{id}` the reader; see
+[The library](#the-library).
 
 ### Keys
 
@@ -397,13 +423,75 @@ public proxy, or set
 3. **Ended**: `succeeded` when `rfpii job` exits 0 (everything released) or
    2 (something held) and wrote its report; `failed` otherwise. Forms
    released are the sum of the report's `groups[].released`; forms held are
-   the plan's documents less those. The job is settled against the free
+   the plan's documents less those. A job that asked to be published
+   (`library: true`) and succeeded has its released forms published first
+   ([The library](#the-library)). The job is settled against the free
    forms and credits, the cost recorded, the webhook queued, and the inputs
    deleted.
 
 At shutdown (SIGTERM or SIGINT) workers stop leasing; running jobs get
 `SHUTDOWN_GRACE_SECS` to finish, then are stopped and put back in the queue
 (the attempt doesn't count). The HTTP server finishes the requests it has.
+
+## The library
+
+A public, searchable library of released forms: a search page laid out
+like a scholarly search engine's (results with a thumbnail, a title, where
+the form is from, what was masked and a `[PDF]` link; narrowed by year,
+form and county), and a reader like a document-sharing site's (the pages
+one under another, page thumbnails, zoom, the page you are on, the form's
+details, and a **Download PDF** button). No sign-in is needed. The reader
+shows the pages `LIBRARY_PAGES` names: `original` (the default) shows each
+form as it was submitted, personal data included; `redacted` shows the
+redacted pages. **The download is always the redacted PDF**, and every page
+says which is which. The same is JSON at `/v1/library`.
+
+**Publishing.** The operator names the accounts that may publish in
+`LIBRARY_PUBLISHERS` (account ids, or `*`); a job of theirs asks with
+`"library": true`. When it succeeds, and before its end is recorded (so
+whoever sees it ended finds its forms in the library) and its originals
+deleted, the worker runs `rfpii pages --published out/public --inputs in
+--out …`, renewing the job's lease meanwhile. For each released form it
+renders the pages of the redacted PDF and of the original the PDF was made
+from (found by the manifest's source path and checked against its SHA-256;
+only the page the form was, when a scan was redacted page by page), each a
+JPEG `LIBRARY_PAGE_WIDTH` px wide (1400) with a 200 px thumbnail. The pages,
+the redacted PDF (checked against the manifest's `pdf_sha256`) and the
+manifest are kept under `DATA_DIR/library/doc_…/`. A form whose pages
+cannot be made is left out and logged; the others are published. If the
+job does not end as succeeded after all (its lease was lost), its forms are
+taken out again.
+
+**What a form is.** From its manifest: the form (34A, 34B…), election,
+year, county, constituency, ward and polling station (from the KIEMS file
+name, or a Form 34B page's QR code), the capture time, and how many fields
+were masked, by kind (signatures, ID numbers, phone numbers, whole blocks,
+comments, other). Titles read "Form 34A — Garissa County, polling station
+007032013800101". Search is SQLite FTS5 over the title and these fields.
+
+**How long, and taking down.** Library documents are kept until they are
+taken down: `RETENTION_OUTPUT_DAYS` and deleting the job do not touch them.
+`DELETE /v1/library/{id}` (the publishing account, scope `jobs:write`) and
+`DELETE /v1/admin/library/{id}?reason=…` (the operator) delete the pages,
+the PDF, the manifest and the index entry. Publishing (`library.published`)
+and taking down (`library.taken_down`, with the reason) are in the audit
+log.
+
+**The pages.** Server-rendered HTML with one stylesheet and one small
+script, all from the server: the reader works without the script (it adds
+the zoom and the page counter). Every value put in a page is escaped. They
+are sent with `Content-Security-Policy: default-src 'none'; img-src 'self'
+data:; style-src 'self'; script-src 'self'; frame-ancestors 'none';
+base-uri 'none'; form-action 'self'`, `X-Frame-Options: DENY`,
+`X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`, in
+light and dark, at phone widths. The reader carries the `citation_*` meta
+tags reference managers and scholarly search engines read
+(`citation_title`, `citation_publication_date`, `citation_pdf_url`…) and
+`robots: noimageindex`; page images carry `X-Robots-Tag: noindex,
+noimageindex`, so the originals' pages stay out of image search. Reads
+and downloads are counted. The library has its own per-IP limit
+(`LIBRARY_RATE_LIMIT_PER_SEC`, `LIBRARY_RATE_LIMIT_BURST`), as a reader
+loads many images.
 
 ## Webhooks
 
@@ -526,7 +614,9 @@ in [PRICING.md](PRICING.md); every figure is configuration
 
 A token bucket per API key (`RATE_LIMIT_BURST` requests, refilled at
 `RATE_LIMIT_PER_SEC`), and one per client IP address on the public routes
-(`/v1/verify`, `/v1/pricing`, `/v1/billing/quote`, `/v1/openapi.json`).
+(`/v1/verify`, `/v1/pricing`, `/v1/billing/quote`, `/v1/openapi.json`); the
+library (`/library…`, `/v1/library…`) has its own per-IP bucket
+(`LIBRARY_RATE_LIMIT_BURST`, `LIBRARY_RATE_LIMIT_PER_SEC`).
 Responses carry the
 header fields of
 [draft-ietf-httpapi-ratelimit-headers-11](https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/):
@@ -599,11 +689,16 @@ too large, timeout, a panic) are problem documents too, of type
   used are deleted after `RETENTION_UNUSED_FILE_HOURS` (24); outputs
   `RETENTION_OUTPUT_DAYS` (30) after the job ends. `RETENTION_INPUT_DAYS`
   keeps inputs longer, if the controller instructs it. A sweeper enforces
-  this and records every deletion (what, when, why) in the database.
+  this and records every deletion (what, when, why) in the database. The
+  exception is the library: a publishing job's forms are kept there until
+  taken down, and with `LIBRARY_PAGES=original` (the default) that includes
+  page images of their originals ([The library](#the-library)).
   `DELETE /v1/files/{id}` and `DELETE /v1/jobs/{id}` delete on request.
   Billing records are kept.
 - **Never returned.** No route serves an uploaded file. Outputs are only
-  what `rfpii job` released, by an exact path from the listing.
+  what `rfpii job` released, by an exact path from the listing. The library
+  serves JPEG renderings of the pages of the originals it published when
+  `LIBRARY_PAGES=original`; its downloads are only ever the redacted PDFs.
 - **Per-account storage.** Files and jobs are kept under their account's
   folder, by id; every query is scoped to the caller's account.
 - **Secrets.** API keys are stored as SHA-256 hashes; webhook and Stripe
@@ -677,6 +772,21 @@ operator, not legal advice.
 - **Retention** (§2.10): see [Security and privacy](#security-and-privacy);
   the defaults keep no original and keep outputs 30 days, and every
   deletion is recorded.
+- **The library publishes personal data when it shows originals.** With
+  `LIBRARY_PAGES=original` (the default), anyone can see each published
+  form as submitted: the officials' and agents' names, ID numbers, phone
+  numbers and signatures the redaction removes from the PDF. That is a
+  disclosure to the public by the controller (with the operator as its
+  processor), which needs its own lawful basis and purpose (s.30), sits
+  badly with data minimisation (s.25(c)) and is the reverse of what
+  `legal/C-recommendations.md` builds towards (publishing redacted copies;
+  areas 2.3 to 2.5, 2.10, 2.12 and 2.16). The IEBC portal showing the same
+  originals does not make the operator's copy lawful, and data subjects'
+  objections (area 2.12) then reach the library too. Before an account
+  publishes with originals shown, its controller record and DPIA should
+  cover it; otherwise set `LIBRARY_PAGES=redacted`, which shows only what
+  the download holds. `DELETE /v1/admin/library/{id}` is the route for a
+  complaint.
 - **Commercial use** (s.37; §2.16): a controller record with `commercial:
   true` needs `statutory_authority`, as `rfpii` requires.
 

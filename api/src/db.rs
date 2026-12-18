@@ -9,7 +9,8 @@ use std::time::Duration;
 
 /// The migrations, in order. A version, once released, never changes: a
 /// change to the schema is a new version.
-pub const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_init.sql")), (2, include_str!("../migrations/0002_packages.sql"))];
+pub const MIGRATIONS: &[(i64, &str)] =
+    &[(1, include_str!("../migrations/0001_init.sql")), (2, include_str!("../migrations/0002_packages.sql")), (3, include_str!("../migrations/0003_library.sql"))];
 
 /// How long a statement waits for another connection's write lock.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -101,9 +102,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rfpii-api-db-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = Db::open(&dir.join("x.sqlite3")).unwrap();
-        assert_eq!(db.migrate().unwrap(), vec![1, 2]);
+        assert_eq!(db.migrate().unwrap(), vec![1, 2, 3]);
         assert!(db.migrate().unwrap().is_empty());
-        assert_eq!(db.version().unwrap(), 2);
+        assert_eq!(db.version().unwrap(), 3);
         let mode: String = db.with(|c| Ok(c.query_row("PRAGMA journal_mode", [], |r| r.get(0))?)).unwrap();
         assert_eq!(mode, "wal");
         let _ = std::fs::remove_dir_all(&dir);
@@ -134,7 +135,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(db.migrate().unwrap(), vec![2]);
+        assert_eq!(db.migrate().unwrap(), vec![2, 3]);
         let prices = crate::billing::Prices {
             free_forms: 5,
             rates: crate::quote::Rates { package_forms: 100, package_price_cents: 3500, vat_basis_points: 1600, card_fee_basis_points: 440, card_fee_fixed_cents: 30 },

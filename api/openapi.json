@@ -10,12 +10,13 @@
   "servers": [{"url": "/"}],
   "security": [{"apiKey": []}],
   "tags": [
-    {"name": "files", "description": "Uploads. Originals are never served back."},
+    {"name": "files", "description": "Uploads. Originals are never served back through these routes (the library may show the pages of the forms it publishes: LIBRARY_PAGES)."},
     {"name": "jobs", "description": "Redaction jobs: long-running operations."},
     {"name": "account", "description": "Free forms, credits, legal records and settings."},
     {"name": "keys", "description": "API keys."},
     {"name": "billing", "description": "The price, quotes, usage, purchases of packages and Stripe."},
     {"name": "verify", "description": "Public verification of a published form."},
+    {"name": "library", "description": "The public library: the released forms of publishing accounts' jobs, searched and read in the browser (HTML) or as JSON. The only file of a form anyone can download is its redacted PDF."},
     {"name": "admin", "description": "Operator routes (ADMIN_TOKEN)."},
     {"name": "ops", "description": "Health, readiness, metrics, this description."}
   ],
@@ -62,6 +63,68 @@
         "responses": {
           "200": {"description": "What rfpii verify found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Verification"}}}},
           "413": {"$ref": "#/components/responses/Problem"}, "415": {"$ref": "#/components/responses/Problem"}, "422": {"$ref": "#/components/responses/Problem"},
+          "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/library": {
+      "get": {"tags": ["library"], "summary": "The library's search page (HTML, public)", "operationId": "librarySearchPage", "security": [],
+        "description": "Every word must match (as a prefix): county, constituency, ward or polling station code, form, election, year. Facets narrow by year, form and county.",
+        "parameters": [
+          {"name": "q", "in": "query", "required": false, "schema": {"type": "string", "maxLength": 200}},
+          {"name": "form", "in": "query", "required": false, "schema": {"type": "string"}, "example": "34A"},
+          {"name": "county", "in": "query", "required": false, "description": "A county's code, 001 to 047", "schema": {"type": "string"}},
+          {"name": "year", "in": "query", "required": false, "schema": {"type": "string", "pattern": "^[0-9]{4}$"}},
+          {"name": "sort", "in": "query", "required": false, "schema": {"enum": ["relevance", "date"]}},
+          {"name": "page", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 1, "maximum": 50}}],
+        "responses": {"200": {"description": "The page", "content": {"text/html": {}}}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/library/static/{file}": {
+      "parameters": [{"name": "file", "in": "path", "required": true, "schema": {"enum": ["library.css", "reader.js"]}}],
+      "get": {"tags": ["library"], "summary": "The library pages' stylesheet and script", "operationId": "libraryAsset", "security": [],
+        "responses": {"200": {"description": "The file", "content": {"text/css": {}, "text/javascript": {}}}, "404": {"$ref": "#/components/responses/Problem"}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/library/{id}": {
+      "parameters": [{"$ref": "#/components/parameters/Id"}],
+      "get": {"tags": ["library"], "summary": "The reader (HTML, public): a form's pages, what was masked, and its download", "operationId": "libraryReader", "security": [],
+        "description": "Shows the pages LIBRARY_PAGES names (original: as submitted; redacted). Counts a read. Carries citation_* meta tags.",
+        "responses": {"200": {"description": "The page", "content": {"text/html": {}}}, "404": {"description": "Not in the library", "content": {"text/html": {}}}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/library/{id}/pages/{file}": {
+      "parameters": [{"$ref": "#/components/parameters/Id"}, {"name": "file", "in": "path", "required": true, "description": "p001.jpg (a page) or t001.jpg (its thumbnail)", "schema": {"type": "string", "pattern": "^[pt][0-9]{3}\\.jpg$"}}],
+      "get": {"tags": ["library"], "summary": "A page image or its thumbnail, of the pages LIBRARY_PAGES names", "operationId": "libraryPage", "security": [],
+        "responses": {"200": {"description": "The image (X-Robots-Tag: noindex, noimageindex)", "content": {"image/jpeg": {}}}, "404": {"$ref": "#/components/responses/Problem"}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/library/{id}/download": {
+      "parameters": [{"$ref": "#/components/parameters/Id"}],
+      "get": {"tags": ["library"], "summary": "Download the form: its redacted PDF, never the original", "operationId": "libraryDownload", "security": [],
+        "responses": {"200": {"description": "The redacted PDF (Content-Disposition: attachment; ETag: its SHA-256)", "content": {"application/pdf": {}}}, "404": {"description": "Not in the library", "content": {"text/html": {}}}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/library/{id}/manifest.json": {
+      "parameters": [{"$ref": "#/components/parameters/Id"}],
+      "get": {"tags": ["library"], "summary": "The redacted PDF's manifest (check the two with POST /v1/verify)", "operationId": "libraryManifest", "security": [],
+        "responses": {"200": {"description": "The manifest", "content": {"application/json": {}}}, "404": {"$ref": "#/components/responses/Problem"}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/v1/library": {
+      "get": {"tags": ["library"], "summary": "Search the library (public)", "operationId": "listLibrary", "security": [],
+        "parameters": [
+          {"name": "q", "in": "query", "required": false, "schema": {"type": "string", "maxLength": 200}},
+          {"name": "form", "in": "query", "required": false, "schema": {"type": "string"}, "example": "34A"},
+          {"name": "county", "in": "query", "required": false, "description": "A county's code, 001 to 047", "schema": {"type": "string"}},
+          {"name": "year", "in": "query", "required": false, "schema": {"type": "string", "pattern": "^[0-9]{4}$"}},
+          {"name": "sort", "in": "query", "required": false, "schema": {"enum": ["relevance", "date"], "default": "relevance"}},
+          {"$ref": "#/components/parameters/Limit"},
+          {"name": "offset", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 0}}],
+        "responses": {"200": {"description": "A page of results", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LibraryList"}}}},
+          "400": {"$ref": "#/components/responses/Problem"}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/v1/library/{id}": {
+      "parameters": [{"$ref": "#/components/parameters/Id"}],
+      "get": {"tags": ["library"], "summary": "Describe a form of the library (public)", "operationId": "getLibraryDocument", "security": [],
+        "responses": {"200": {"description": "The form", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LibraryDocument"}}}},
+          "404": {"$ref": "#/components/responses/Problem"}, "429": {"$ref": "#/components/responses/TooManyRequests"}}},
+      "delete": {"tags": ["library"], "summary": "Take down a form your account published (its pages, PDF and manifest are deleted)", "operationId": "takeDownLibraryDocument",
+        "description": "Scope jobs:write. Deleting the job that published a form does not take the form down; this does.",
+        "responses": {"200": {"description": "Taken down", "content": {"application/json": {"schema": {"type": "object", "properties": {"id": {"type": "string"}, "object": {"const": "library_document"}, "deleted": {"const": true}}}}}},
+          "401": {"$ref": "#/components/responses/Problem"}, "403": {"$ref": "#/components/responses/Problem"}, "404": {"$ref": "#/components/responses/Problem"},
           "429": {"$ref": "#/components/responses/TooManyRequests"}}}
     },
     "/v1/files": {
@@ -252,6 +315,13 @@
       "parameters": [{"$ref": "#/components/parameters/Id"}],
       "get": {"tags": ["admin"], "summary": "A job, whoever's it is, with what it cost to run (customers see the price, not the cost)", "operationId": "adminGetJob", "security": [{"adminToken": []}],
         "responses": {"200": {"description": "The job and its cost", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OperatorJob"}}}}, "404": {"$ref": "#/components/responses/Problem"}}}
+    },
+    "/v1/admin/library/{id}": {
+      "parameters": [{"$ref": "#/components/parameters/Id"}],
+      "delete": {"tags": ["admin"], "summary": "Take down any form of the library (recorded in the audit log, with the reason)", "operationId": "adminTakeDownLibraryDocument", "security": [{"adminToken": []}],
+        "parameters": [{"name": "reason", "in": "query", "required": false, "schema": {"type": "string", "maxLength": 500}}],
+        "responses": {"200": {"description": "Taken down", "content": {"application/json": {"schema": {"type": "object", "properties": {"id": {"type": "string"}, "object": {"const": "library_document"}, "deleted": {"const": true}}}}}},
+          "404": {"$ref": "#/components/responses/Problem"}}}
     }
   },
   "webhooks": {
@@ -307,12 +377,14 @@
           "policy": {"type": "object", "additionalProperties": false, "properties": {"full_ids": {"type": "boolean"}, "full_phones": {"type": "boolean"}, "keep_stamps": {"type": "boolean"}}},
           "per_page": {"oneOf": [{"enum": ["auto", "yes", "no"]}, {"type": "boolean"}]},
           "webhook_url": {"type": "string", "format": "uri"},
+          "library": {"type": "boolean", "default": false, "description": "Publish the forms the job releases in the public library (the account must be in LIBRARY_PUBLISHERS, else 403 library-not-allowed). Their pages are made before the job's end is recorded."},
           "metadata": {"type": "object", "description": "Kept with the job, at most 8 KiB"}}},
       "Job": {"type": "object", "properties": {
           "id": {"type": "string"}, "object": {"const": "job"}, "status": {"enum": ["queued", "running", "succeeded", "failed", "canceled"]},
           "cancel_requested": {"type": "boolean"}, "file_ids": {"type": "array", "items": {"type": "string"}}, "instructions": {"type": ["string", "null"]},
           "policy": {"type": ["object", "null"]}, "per_page": {"type": ["string", "null"]},
           "held_pages": {"enum": ["none", "cloud"], "description": "The account's setting when the job was created: whether held pages may go to the cloud vision model"}, "webhook_url": {"type": ["string", "null"]}, "metadata": {"type": ["object", "null"]},
+          "library": {"type": "boolean", "description": "Whether the job asked to publish its released forms in the library"},
           "forms_requested": {"type": "integer"}, "forms_released": {"type": ["integer", "null"]}, "forms_held": {"type": ["integer", "null"]},
           "inventory": {"type": ["object", "null"]},
           "billing": {"type": "object", "description": "What the job reserved at creation and, once it ended, what its released forms counted against",
@@ -388,7 +460,25 @@
         "quote": {"$ref": "#/components/schemas/Quote"}, "checkout": {"type": "boolean", "description": "Whether card payments by Stripe Checkout are configured"},
         "how_the_price_was_set": {"type": "string", "format": "uri"}}},
       "Verification": {"type": "object", "properties": {"verified": {"type": "boolean"}, "checks": {"type": "array", "items": {"type": "object", "properties": {"ok": {"type": "boolean"}, "text": {"type": "string"}}}},
-        "notes": {"type": "array", "items": {"type": "string"}}, "result": {"type": ["string", "null"]}}}
+        "notes": {"type": "array", "items": {"type": "string"}}, "result": {"type": ["string", "null"]}}},
+      "LibraryDocument": {"type": "object", "properties": {
+          "id": {"type": "string"}, "object": {"const": "library_document"}, "title": {"type": "string"},
+          "form": {"type": ["string", "null"]}, "election": {"type": ["string", "null"]}, "year": {"type": ["string", "null"]},
+          "county": {"type": ["object", "null"], "properties": {"code": {"type": "string"}, "name": {"type": ["string", "null"]}}},
+          "constituency": {"type": ["string", "null"]}, "ward": {"type": ["string", "null"]}, "station": {"type": ["string", "null"]}, "captured_at": {"type": ["string", "null"]},
+          "source": {"type": "object", "properties": {"name": {"type": "string"}, "sha256": {"type": "string"}}},
+          "pdf": {"type": "object", "properties": {"sha256": {"type": "string"}, "bytes": {"type": "integer"}}},
+          "masked": {"type": "object", "description": "Fields masked in the PDF, by kind: signature, id, phone, comment, block (a whole block blacked out), other", "additionalProperties": {"type": "integer"}},
+          "pages": {"type": "integer"}, "pages_shown": {"enum": ["original", "redacted"]},
+          "views": {"type": "integer"}, "downloads": {"type": "integer"}, "published_at": {"type": "string", "format": "date-time"},
+          "links": {"type": "object", "properties": {"reader": {"type": "string"}, "download": {"type": "string"}, "manifest": {"type": "string"}, "pages": {"type": "array", "items": {"type": "string"}}}}}},
+      "LibraryList": {"type": "object", "properties": {
+          "object": {"const": "list"}, "data": {"type": "array", "items": {"$ref": "#/components/schemas/LibraryDocument"}},
+          "total": {"type": "integer"}, "has_more": {"type": "boolean"}, "next_offset": {"type": ["integer", "null"]},
+          "facets": {"type": "object", "description": "How many matching forms each form, county and year has (each ignoring its own filter)",
+            "properties": {"form": {"type": "array", "items": {"type": "object", "properties": {"value": {"type": "string"}, "count": {"type": "integer"}}}},
+                           "county": {"type": "array", "items": {"type": "object", "properties": {"value": {"type": "string"}, "name": {"type": ["string", "null"]}, "count": {"type": "integer"}}}},
+                           "year": {"type": "array", "items": {"type": "object", "properties": {"value": {"type": "string"}, "count": {"type": "integer"}}}}}}}}
     }
   }
 }
