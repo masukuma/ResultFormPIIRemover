@@ -1,9 +1,11 @@
 //! The records the Data Protection Act asks of whoever publishes the forms:
 //! who is responsible and on what legal basis (`controller.json`, referenced
 //! from every manifest), and every transfer of personal data out of Kenya
-//! (`transfers.jsonl`, the record reg. 41(2) of the Data Protection (General)
-//! Regulations 2021 requires). See `legal/C-recommendations.md` §2.1, §2.9
-//! and §2.16.
+//! (`transfers.jsonl`: the record reg. 41(2) of the Data Protection (General)
+//! Regulations 2021 requires for a transfer relying on appropriate safeguards,
+//! provided to the Data Commissioner on request; for other bases, on our
+//! reading, the proof s.48 and reg. 5(3) call for). See
+//! `legal/C-recommendations.md` §2.1, §2.9 and §2.16.
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
