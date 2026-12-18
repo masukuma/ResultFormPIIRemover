@@ -147,6 +147,12 @@ rfpii crop public/x.manifest.json --region declaration --templates templates --o
 rfpii held-view Scans/k.pdf --page 12 --mode triage --job jobs/2013-34 --out k12.jpg
 rfpii diagnose Scans/k.pdf --page 12 --templates templates --json
 
+# Page images as a viewer shows them (JPEGs and thumbnails, JSON sizes):
+# of one file, or of each published form and the original it was made from
+# (matched by its manifest and SHA-256), as the API's library uses them
+rfpii pages public/x.pdf --out x-pages
+rfpii pages --published public --inputs Scans --out library-pages --width 1400
+
 # Anyone, later: prove a published form against its original
 rfpii verify public/x.pdf --original x.PDF --pubkey signing_key.pub.pem \
     --ledger public/ledger.jsonl --overlay changes/ --trust signer.crt
@@ -269,7 +275,10 @@ forms, start jobs, download what the release gate let out, and anyone can
 verify a published form. It runs `rfpii job` for each job and counts each
 released form against 5 free forms (once per account), then against form credits sold
 in packages of 100 at $0.35 a form, plus the card fee and VAT
-([PRICING.md](PRICING.md)). See [API.md](API.md).
+([PRICING.md](PRICING.md)). Accounts the operator allows can publish
+their released forms in a public library: a search page and a reader at
+`/library`, where the download is always the redacted PDF (`rfpii pages`
+makes the page images). See [API.md](API.md).
 
 ## A local neural network (design; its data built)
 

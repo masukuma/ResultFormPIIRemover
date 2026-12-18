@@ -21,6 +21,7 @@ pub mod pdfsign;
 pub mod pipeline;
 pub mod manifest;
 pub mod npla;
+pub mod pages;
 pub mod process;
 pub mod proof;
 pub mod pyjson;

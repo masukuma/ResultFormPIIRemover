@@ -198,8 +198,46 @@ async fn run_job(state: &AppState, job: JobRow, owner: &str, shutdown: &mut watc
         },
         None => ended(&paths, exit),
     };
-    if let Err(e) = finalize(state, &job.id, Some(owner), outcome).await {
+    // a job that asked to be published is published before its end is
+    // recorded (whoever sees it ended finds its forms in the library), while
+    // its originals are still there and this worker still holds it
+    let publishing = outcome.status == "succeeded" && crate::library::requested(&job);
+    if publishing {
+        publish_holding(state, &job, owner, &outcome).await;
+    }
+    let ended = finalize(state, &job.id, Some(owner), outcome).await;
+    if let Err(e) = &ended {
         tracing::error!(job = %job.id, error = %format!("{e:#}"), "finishing the job failed");
+    }
+    if publishing && !matches!(&ended, Ok(Some(j)) if j.status == "succeeded") {
+        // it ended otherwise after all (its lease was lost, or recording failed)
+        if let Err(e) = crate::library::unpublish_job(state, &job.id, "its job did not end as published").await {
+            tracing::error!(job = %job.id, error = %format!("{e:#}"), "taking a job's forms out of the library failed");
+        }
+    }
+}
+
+/// Publish a job's released forms in the library, renewing its lease
+/// meanwhile.
+async fn publish_holding(state: &AppState, job: &JobRow, owner: &str, f: &Final) {
+    let mut ending = job.clone();
+    ending.status = f.status.into();
+    ending.forms_released = Some(f.report.as_ref().map(released_in).unwrap_or(0));
+    let publish = crate::library::publish_job(state, &ending);
+    tokio::pin!(publish);
+    let mut beat = tokio::time::interval(Duration::from_secs((state.cfg.lease_secs / 3).max(1) as u64));
+    loop {
+        tokio::select! {
+            r = &mut publish => {
+                if let Err(e) = r {
+                    tracing::error!(job = %job.id, error = %format!("{e:#}"), "publishing in the library failed");
+                }
+                return;
+            }
+            _ = beat.tick() => {
+                heartbeat(state, &job.id, owner).await;
+            }
+        }
     }
 }
 

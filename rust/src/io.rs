@@ -621,6 +621,31 @@ fn render_page(data: &[u8], index: i32, zoom: f64) -> Result<Mat> {
     Ok(bgr)
 }
 
+/// Pages of a PDF as a viewer shows them (MuPDF, the page's /Rotate
+/// applied, a redaction notice's strip included), each rendered `width`
+/// pixels wide; with `only`, just that page (from 1). How many pages the
+/// PDF has comes second.
+pub fn render_pdf_pages(data: &[u8], only: Option<usize>, width: u32) -> Result<(Vec<Mat>, usize)> {
+    let Some((doc, repaired)) = load_pdf(data)? else { bail!("the PDF has no pages") };
+    let bytes = repaired.as_deref().unwrap_or(data);
+    let ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
+    let n = ids.len();
+    let wanted: Vec<usize> = match only {
+        Some(k) if k >= 1 && k <= n => vec![k - 1],
+        Some(k) => bail!("page {} of {}: no such page", k, n),
+        None => (0..n).collect(),
+    };
+    let mut out = Vec::with_capacity(wanted.len());
+    for i in wanted {
+        let (x0, y0, x1, y1) = page_box_raw(&doc, ids[i])?;
+        let turned = page_rotate(&doc, ids[i]).rem_euclid(180) == 90;
+        let shown = if turned { y1 - y0 } else { x1 - x0 };
+        let zoom = (width as f64 / shown.max(1.0)).clamp(0.05, 8.0);
+        out.push(render_page(bytes, i as i32, zoom)?);
+    }
+    Ok((out, n))
+}
+
 /// Page `k` (from 1) of a source by itself, and how many pages the source
 /// has: only that page is decoded (a scanned batch may hold hundreds).
 pub fn source_page(src: &str, data: &[u8], k: usize) -> Result<(SourcePage, usize)> {

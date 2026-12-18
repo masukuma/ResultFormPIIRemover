@@ -143,6 +143,29 @@ pub struct Config {
     #[arg(long, env = "CORS_ALLOW_ORIGINS", value_delimiter = ',')]
     pub cors_allow_origins: Vec<String>,
 
+    /// Accounts (their ids, or `*` for every account) whose jobs may publish
+    /// their released forms in the public library (`"library": true`);
+    /// none: the library stays empty
+    #[arg(long, env = "LIBRARY_PUBLISHERS", value_delimiter = ',')]
+    pub library_publishers: Vec<String>,
+    /// What the library's reader shows of each page: "original" (the scan
+    /// as it was sent, personal data included) or "redacted". The download
+    /// is always the redacted PDF.
+    #[arg(long, env = "LIBRARY_PAGES", default_value = "original")]
+    pub library_pages: String,
+    /// The library's name, at the top of its pages
+    #[arg(long, env = "LIBRARY_TITLE", default_value = "Results library")]
+    pub library_title: String,
+    /// Width of the library's page images, px
+    #[arg(long, env = "LIBRARY_PAGE_WIDTH", default_value_t = 1400)]
+    pub library_page_width: u32,
+    /// Requests per second per IP address on the library's pages and images
+    #[arg(long, env = "LIBRARY_RATE_LIMIT_PER_SEC", default_value_t = 5.0)]
+    pub library_rate_limit_per_sec: f64,
+    /// Burst per IP address on the library's pages and images
+    #[arg(long, env = "LIBRARY_RATE_LIMIT_BURST", default_value_t = 120)]
+    pub library_rate_limit_burst: u32,
+
     /// Token for /v1/admin/* (unset: those routes are off)
     #[arg(long, env = "ADMIN_TOKEN", hide_env_values = true)]
     pub admin_token: Option<String>,
@@ -236,7 +259,7 @@ impl Config {
     /// Trim the lists and drop their empty items: `VISION_MODELS=` means
     /// no vision model, not a model named "".
     pub fn normalize(&mut self) {
-        for list in [&mut self.orchestrator_models, &mut self.vision_models, &mut self.kenya_hosts, &mut self.cors_allow_origins] {
+        for list in [&mut self.orchestrator_models, &mut self.vision_models, &mut self.kenya_hosts, &mut self.cors_allow_origins, &mut self.library_publishers] {
             *list = list.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         }
         if self.ollama_host.as_deref().is_some_and(|h| h.trim().is_empty()) {
@@ -264,6 +287,15 @@ impl Config {
         }
         if self.lease_secs < 3 {
             bail!("LEASE_SECS must be at least 3");
+        }
+        if !matches!(self.library_pages.as_str(), "original" | "redacted") {
+            bail!("LIBRARY_PAGES must be \"original\" or \"redacted\"");
+        }
+        if !(400..=4000).contains(&self.library_page_width) {
+            bail!("LIBRARY_PAGE_WIDTH must be from 400 to 4000");
+        }
+        if self.library_rate_limit_per_sec <= 0.0 {
+            bail!("rate limits must be above zero");
         }
         Ok(())
     }

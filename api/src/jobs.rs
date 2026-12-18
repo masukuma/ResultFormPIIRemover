@@ -29,6 +29,10 @@ pub struct JobRequest {
     pub webhook_url: Option<String>,
     #[serde(default)]
     pub metadata: Option<Value>,
+    /// publish the released forms in the public library (accounts in
+    /// LIBRARY_PUBLISHERS only)
+    #[serde(default)]
+    pub library: bool,
 }
 
 /// The policy a client may set without instructions (HARNESS.md §3).
@@ -208,6 +212,7 @@ impl JobRow {
             "held_pages": self.request["held_pages"],
             "webhook_url": self.webhook_url,
             "metadata": self.metadata,
+            "library": self.request["library"].as_bool().unwrap_or(false),
             "forms_requested": self.forms_requested,
             "forms_released": self.forms_released,
             "forms_held": self.forms_held,

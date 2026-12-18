@@ -8,6 +8,7 @@ mod billing;
 mod common;
 mod files;
 mod jobs;
+mod library;
 mod ops;
 mod real;
 mod stripe;

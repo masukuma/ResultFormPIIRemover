@@ -30,11 +30,17 @@ pub mod billing;
 pub mod files;
 pub mod jobs;
 pub mod keys;
+pub mod library;
 pub mod ops;
 pub mod verify;
 
 /// The OpenAPI 3.1 description of every route.
 pub const OPENAPI: &str = include_str!("../../openapi.json");
+
+/// Marks an HTML page that is an error (the library's "not found"): the
+/// problem-details middleware lets it through as it is.
+#[derive(Clone, Copy, Debug)]
+pub struct HtmlPage;
 
 /// Routes, with a table of their methods and paths (checked against the
 /// OpenAPI description by the tests).
@@ -73,6 +79,17 @@ pub fn router(state: AppState) -> (Router, Vec<(Method, &'static str)>) {
         .add(Method::GET, "/v1/billing/quote", get(billing::quote))
         .add(Method::POST, "/v1/verify", post(verify::verify).layer(verify_limit));
 
+    // the public library: its own per-IP limit, as a reader loads many images
+    let library = Routes::new()
+        .add(Method::GET, "/library", get(library::search_page))
+        .add(Method::GET, "/library/static/{file}", get(library::asset))
+        .add(Method::GET, "/library/{id}", get(library::read))
+        .add(Method::GET, "/library/{id}/pages/{file}", get(library::page_image))
+        .add(Method::GET, "/library/{id}/download", get(library::download))
+        .add(Method::GET, "/library/{id}/manifest.json", get(library::manifest))
+        .add(Method::GET, "/v1/library", get(library::list))
+        .add(Method::GET, "/v1/library/{id}", get(library::get));
+
     let private = Routes::new()
         .add(Method::POST, "/v1/files", post(files::create).layer(upload_limit))
         .add(Method::GET, "/v1/files", get(files::list))
@@ -97,7 +114,8 @@ pub fn router(state: AppState) -> (Router, Vec<(Method, &'static str)>) {
         .add(Method::DELETE, "/v1/keys/{id}", delete(keys::revoke))
         .add(Method::GET, "/v1/usage", get(billing::usage))
         .add(Method::POST, "/v1/billing/checkout", post(billing::checkout))
-        .add(Method::GET, "/v1/billing/purchases", get(billing::purchases));
+        .add(Method::GET, "/v1/billing/purchases", get(billing::purchases))
+        .add(Method::DELETE, "/v1/library/{id}", delete(library::take_down));
 
     let admin = Routes::new()
         .add(Method::GET, "/v1/admin/accounts", get(admin::list_accounts))
@@ -105,10 +123,11 @@ pub fn router(state: AppState) -> (Router, Vec<(Method, &'static str)>) {
         .add(Method::POST, "/v1/admin/accounts/{id}/credits", post(admin::add_credits))
         .add(Method::POST, "/v1/admin/accounts/{id}/credit-adjustments", post(admin::adjust_credits))
         .add(Method::POST, "/v1/admin/accounts/{id}/keys", post(admin::create_key))
-        .add(Method::GET, "/v1/admin/jobs/{id}", get(admin::get_job));
+        .add(Method::GET, "/v1/admin/jobs/{id}", get(admin::get_job))
+        .add(Method::DELETE, "/v1/admin/library/{id}", delete(library::admin_take_down));
 
     let mut table = Vec::new();
-    for r in [&ops, &public, &private, &admin] {
+    for r in [&ops, &public, &library, &private, &admin] {
         table.extend(r.table.iter().cloned());
     }
     let cors = (!cfg.cors_allow_origins.is_empty()).then(|| {
@@ -122,6 +141,7 @@ pub fn router(state: AppState) -> (Router, Vec<(Method, &'static str)>) {
     let app = Router::new()
         .merge(ops.router)
         .merge(public.router.route_layer(from_fn_with_state(state.clone(), per_ip)))
+        .merge(library.router.route_layer(from_fn_with_state(state.clone(), per_ip_library)))
         .merge(private.router.route_layer(from_fn_with_state(state.clone(), authenticate)))
         .merge(admin.router.route_layer(from_fn_with_state(state.clone(), admin::require_token)))
         .fallback(not_found)
@@ -167,7 +187,7 @@ async fn track(State(s): State<AppState>, req: Request, next: Next) -> Response 
 async fn problems(req: Request, next: Next) -> Response {
     let rid = req.headers().get("x-request-id").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let res = next.run(req).await;
-    if res.status().as_u16() < 400 {
+    if res.status().as_u16() < 400 || res.extensions().get::<HtmlPage>().is_some() {
         return res;
     }
     let is_problem = res.extensions().get::<IsProblem>().is_some();
@@ -223,9 +243,20 @@ pub fn client_ip(trust_forwarded: bool, headers: &HeaderMap, peer: Option<Socket
 
 /// The per-IP rate limit of the public routes.
 async fn per_ip(State(s): State<AppState>, req: Request, next: Next) -> Response {
+    let limits = s.ip_limits.clone();
+    limit_ip(&s, &limits, req, next).await
+}
+
+/// The per-IP rate limit of the library.
+async fn per_ip_library(State(s): State<AppState>, req: Request, next: Next) -> Response {
+    let limits = s.library_limits.clone();
+    limit_ip(&s, &limits, req, next).await
+}
+
+async fn limit_ip(s: &AppState, limits: &crate::ratelimit::Limiter, req: Request, next: Next) -> Response {
     let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
     let ip = client_ip(s.cfg.trust_forwarded_for, req.headers(), peer);
-    let d = s.ip_limits.check(&ip);
+    let d = limits.check(&ip);
     let mut res = if d.allowed { next.run(req).await } else { too_many_requests(d.retry_after).into_response() };
     d.apply(res.headers_mut());
     res
