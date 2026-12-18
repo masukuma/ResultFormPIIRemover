@@ -19,9 +19,9 @@ use crate::storage;
 /// Seconds between SIGTERM and SIGKILL when a job is stopped.
 const KILL_GRACE: Duration = Duration::from_secs(5);
 
-/// Folders of a job's output that hold originals or pages not released;
-/// deleted with its inputs.
-const UNRELEASED: [&str; 4] = ["staging", "review", "quarantine", "defects"];
+/// Folders of a job's output that hold originals or pages not released
+/// (`tmp/` holds the originals taken out of zips); deleted with its inputs.
+const UNRELEASED: [&str; 5] = ["staging", "review", "quarantine", "defects", "tmp"];
 
 /// Paths inside a job's folder.
 pub struct JobPaths {
@@ -117,7 +117,9 @@ pub async fn lease(state: &AppState, owner: &str) -> Result<Option<JobRow>> {
 }
 
 /// Jobs whose lease ran out: back to the queue, or failed once they have
-/// been tried as often as allowed (canceled, if that was asked).
+/// been tried as often as allowed (canceled, if that was asked). A queued
+/// job whose cancel was asked (while it was going back to the queue) is
+/// canceled: no worker leases it.
 pub async fn reap(state: &AppState) -> Result<()> {
     let now = state.clock.now();
     let (requeued, spent) = state
@@ -125,7 +127,7 @@ pub async fn reap(state: &AppState) -> Result<()> {
         .call(move |c| {
             let mut st = c.prepare("UPDATE jobs SET status = 'queued', lease_owner = NULL, lease_expires_at = NULL WHERE status = 'running' AND lease_expires_at < ?1 AND attempts < max_attempts AND cancel_requested = 0 RETURNING id")?;
             let requeued = st.query_map([now], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut st = c.prepare("SELECT id, cancel_requested FROM jobs WHERE status = 'running' AND lease_expires_at < ?1")?;
+            let mut st = c.prepare("SELECT id, cancel_requested FROM jobs WHERE (status = 'running' AND lease_expires_at < ?1) OR (status = 'queued' AND cancel_requested = 1)")?;
             let spent = st.query_map([now], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok((requeued, spent))
         })
@@ -478,6 +480,9 @@ pub async fn finalize(state: &AppState, job_id: &str, owner: Option<&str>, f: Fi
     if let Some(job) = &ended {
         tracing::info!(job = %job.id, status = %job.status, forms_released = job.forms_released.unwrap_or(0), "job ended");
         keep_transfers(state, job);
+        if job.status != "succeeded" {
+            withdraw_released(state, job).await;
+        }
         if state.cfg.retention_input_days == 0 {
             delete_inputs(state, job, "deleted when the job ended (least data: originals are not kept)").await?;
         }
@@ -509,6 +514,40 @@ fn keep_transfers(state: &AppState, job: &JobRow) {
         if let Err(e) = r {
             tracing::error!(job = %job.id, error = %e, "keeping the transfers record failed");
         }
+    }
+}
+
+/// A job that did not succeed counts no forms, so nothing it released
+/// (before it was stopped during release) can be read: `public/` goes, its
+/// transfers record kept under `records/`, and the deletion is recorded.
+async fn withdraw_released(state: &AppState, job: &JobRow) {
+    let p = JobPaths::new(&state.cfg.data_dir, &job.account_id, &job.id);
+    let transfers = p.public().join("transfers.jsonl");
+    let kept = p.records().join("transfers.jsonl");
+    if transfers.exists() && !kept.exists() {
+        let r = std::fs::create_dir_all(p.records()).and_then(|_| std::fs::copy(&transfers, &kept));
+        if let Err(e) = r {
+            // the record of transfers abroad is not lost for this
+            tracing::error!(job = %job.id, error = %e, "keeping the transfers record failed; what the job released is left in place");
+            return;
+        }
+    }
+    let removed = match storage::remove(&p.public()) {
+        Ok(removed) => removed,
+        Err(e) => {
+            tracing::error!(job = %job.id, error = %e, "withdrawing what a job that did not succeed released failed");
+            return;
+        }
+    };
+    if !removed {
+        return;
+    }
+    let what = p.public().strip_prefix(&state.cfg.data_dir).unwrap_or(&p.public()).display().to_string();
+    let (now, id, account, why) =
+        (state.clock.now(), job.id.clone(), job.account_id.clone(), format!("the job {}: what it released before it stopped counts no forms", job.status));
+    let r = state.db.call(move |c| crate::audit::deletion(c, now, &account, Some(&id), None, &what, &why)).await;
+    if let Err(e) = r {
+        tracing::error!(job = %job.id, error = %format!("{e:#}"), "recording a deletion failed");
     }
 }
 

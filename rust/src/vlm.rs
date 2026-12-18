@@ -33,8 +33,8 @@ use crate::util;
 
 pub const CLOUD_HOST: &str = "https://ollama.com";
 pub const DEFAULT_CLOUD_MODEL: &str = "gemma4:31b";
-/// The model that confirms each spot the first one finds (`find`). On 88
-/// spots gemma4 flagged on redacted Forms 34A it kept 26 of 31 real misses
+/// The model that confirms each spot the first one finds (`find`). Of the
+/// spots gemma4 flagged on redacted Forms 34A, it kept 26 of 31 real misses
 /// and dropped 53 of 56 false alarms; minimax-m3.1-flash did worse at both.
 pub const DEFAULT_CLOUD_CHECKER: &str = "gemma4:31b";
 pub const DEFAULT_LOCAL_MODEL: &str = "qwen3.8:27b";

@@ -49,8 +49,8 @@ controller: /keys/controller.json # who publishes, on what legal basis (required
 dpia: {reference: ODPC/DPIA/2026/14, submitted_on: 2026-08-01, status: submitted}
 templates: /opt/rfpii/templates
 models:                       # Ollama Cloud unless a host is given; see §5
-  orchestrator: [qwen3.5:397b, kimi-k2.6, gpt-oss:120b]
-  vision: [gemma4:31b, qwen3.5:397b]
+  orchestrator: [kimi-k2.6, gpt-oss:120b]
+  vision: [gemma4:31b]
   host: https://ollama.com
 held_pages: cloud             # held pages go to the vision model too (§4.7, §7); default none
 budget: {model_requests: 20000, hours: 12}
@@ -383,8 +383,8 @@ The report is described in §10.
 
 | Role | Needs | Candidates (Ollama Cloud, 2026) |
 |---|---|---|
-| Orchestrator: policy, plans, phase decisions, notes | tool calling, reasoning, long context, JSON | `gpt-oss:120b` (used for the cost measurement in API.md), `deepseek-v4.1-flash`, `glm-5.3-flash`, `kimi-k2.6` (`qwen3.5:397b` was retired on 25 September 2026) |
-| Vision finder and checker (published crops only) | vision, JSON | `gemma4:31b` (the current `--vlm-audit` default: on 88 spots flagged on redacted Forms 34A, as checker it kept 26 of 31 real misses and dropped 53 of 56 false alarms), `deepseek-v4.1-flash` |
+| Orchestrator: policy, plans, phase decisions, notes | tool calling, reasoning, long context, JSON | `gpt-oss:120b` (used for the cost measurement in PRICING.md), `deepseek-v4.1-flash`, `glm-5.3-flash`, `kimi-k2.6` (`qwen3.5:397b` was retired on 25 September 2026) |
+| Vision finder and checker (published crops only) | vision, JSON | `gemma4:31b` (the current `--vlm-audit` default: as checker of the spots flagged on redacted Forms 34A it kept 26 of 31 real misses and dropped 53 of 56 false alarms), `deepseek-v4.1-flash` |
 | Scored checks | the same answer every time | Clef (`--vlm-checker clef`), as now |
 | Held pages: triage, and locating fields (§4.7) | vision, JSON | the vision models above |
 

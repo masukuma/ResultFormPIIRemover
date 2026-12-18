@@ -54,7 +54,10 @@ async fn free_forms_are_reserved_first_then_credits_and_402_says_how_to_buy() {
     assert_eq!(b["billing"]["reserved"], json!({"free_forms": 2, "credits": 1}));
     let acct = t.account_now(&key).await;
     assert_eq!(acct["free_forms"]["left"], 0);
-    assert_eq!(acct["credits"], json!({"bought": 100, "used": 0, "expired": 0, "adjusted": 0, "reserved": 1, "available": 99, "expire_after_days": null}));
+    assert_eq!(
+        acct["credits"],
+        json!({"bought": 100, "used": 0, "expired": 0, "adjusted": 0, "refunded": 0, "reserved": 1, "available": 99, "owed": 0, "expire_after_days": null})
+    );
     // a job bigger than both: how many packages it needs
     let p = problem(job_of(&t, &key, 250).await, 402).await;
     assert_eq!((p["credits_available"].as_i64(), p["buy"]["packages_needed"].as_i64()), (Some(99), Some(2)));
@@ -369,5 +372,73 @@ async fn the_admin_api_needs_its_token() {
     // without ADMIN_TOKEN the admin routes don't exist
     let t = TestServer::start(0, |c| c.admin_token = None).await;
     problem(t.client.get(t.url("/v1/admin/accounts")).bearer_auth("anything").send().await.unwrap(), 404).await;
+    t.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_admin_token_turns_the_admin_routes_off() {
+    // ADMIN_TOKEN= (as a compose file passes it unset) or blank: compared
+    // with it, a request with no Authorization header would match
+    for blank in ["", "   "] {
+        let t = TestServer::start(0, |c| c.admin_token = Some(blank.into())).await;
+        problem(t.client.get(t.url("/v1/admin/accounts")).send().await.unwrap(), 404).await;
+        problem(t.client.post(t.url("/v1/admin/accounts")).json(&json!({"name": "X"})).send().await.unwrap(), 404).await;
+        problem(t.client.get(t.url("/v1/admin/accounts")).header("authorization", format!("Bearer {blank}")).send().await.unwrap(), 404).await;
+        let n: i64 = t.state.db.call(|c| Ok(c.query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0))?)).await.unwrap();
+        assert_eq!(n, 0);
+        t.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn instructions_the_orchestrator_compiles_reserve_every_page() {
+    // a PDF of 40 pages is one form read whole (per_page auto), but a policy
+    // compiled from instructions may read it page by page: 40 forms
+    let t = TestServer::start(0, |c| c.orchestrator_models = vec!["gpt-oss:120b".into()]).await;
+    let (account, key) = t.account(0, true).await;
+    t.add_credits(&account, 1).await;
+    t.fake("FORMS=1\nKIND=pdf\nPAGES=40\n");
+    let f = t.upload(&key, "station.jpg").await;
+    let plain: Value = t.create_job(&key, json!({"file_ids": [f]})).await.json().await.unwrap();
+    assert_eq!((plain["forms_requested"].as_i64(), plain["billing"]["reserved"].clone()), (Some(1), json!({"free_forms": 1, "credits": 0})));
+    settle(&t, plain["id"].as_str().unwrap(), 0).await;
+
+    let f = t.upload(&key, "station.jpg").await;
+    let r = t.create_job(&key, json!({"file_ids": [f], "instructions": "Hide ID numbers completely."})).await;
+    assert_eq!(r.status(), 202);
+    let j: Value = r.json().await.unwrap();
+    assert_eq!((j["forms_requested"].as_i64(), j["billing"]["reserved"].clone()), (Some(40), json!({"free_forms": 5, "credits": 35})));
+    assert!(j["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("40 forms are reserved")), "{j}");
+    let budget = t.state.cfg.model_requests_per_form * 40;
+    let job_yaml = std::fs::read_to_string(t.dir.join("data/jobs").join(&account).join(j["id"].as_str().unwrap()).join("job.yaml")).unwrap();
+    assert!(job_yaml.contains(&format!("model_requests: {budget}")), "{job_yaml}");
+    // every page released: every one is counted, none for free beyond the 5
+    let j = settle(&t, j["id"].as_str().unwrap(), 40).await;
+    assert_eq!(j["billing"]["counted"], json!({"forms": 40, "free_forms": 5, "credits": 35}));
+    assert_eq!(t.account_now(&key).await["credits"]["available"], 65);
+
+    // more than the credits cover: refused, and the 402 says why so many
+    let f = t.upload(&key, "station.jpg").await;
+    t.fake("FORMS=2\nKIND=pdf\nPAGES=40\n");
+    let p = problem(t.create_job(&key, json!({"file_ids": [f], "instructions": "Hide ID numbers completely."})).await, 402).await;
+    assert_eq!((p["forms_requested"].as_i64(), p["credits_available"].as_i64()), (Some(80), Some(65)));
+    assert!(p["detail"].as_str().unwrap().contains("80 forms are reserved"), "{p}");
+    t.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_that_releases_more_than_it_reserved_is_counted_in_full_and_the_rest_is_owed() {
+    let t = TestServer::start(0, |_| {}).await;
+    let (account, key) = t.account(0, true).await;
+    t.add_credits(&account, 1).await;
+    let j = accepted(&t, &key, 10).await;
+    assert_eq!(j["billing"]["reserved"], json!({"free_forms": 5, "credits": 5}));
+    // it released 150: 5 free, 5 reserved, 95 more available, 45 owed
+    let j = settle(&t, j["id"].as_str().unwrap(), 150).await;
+    assert_eq!(j["billing"]["counted"], json!({"forms": 150, "free_forms": 5, "credits": 145}));
+    let c = t.account_now(&key).await["credits"].clone();
+    assert_eq!((c["used"].as_i64(), c["available"].as_i64(), c["owed"].as_i64()), (Some(145), Some(0), Some(45)));
+    let p = problem(job_of(&t, &key, 1).await, 402).await;
+    assert!(p["type"].as_str().unwrap().ends_with("#problem-credits-owed"), "{p}");
     t.stop().await;
 }

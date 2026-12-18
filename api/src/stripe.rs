@@ -2,8 +2,9 @@
 //! purchase of packages (the packages and the card fee as two lines, each
 //! with the VAT tax rate), and the webhook that marks the purchase paid,
 //! and adds its credits, once Stripe says the session was paid for the
-//! quoted amount. Without Stripe, the operator records packages paid
-//! otherwise (`rfpii-api admin add-credits`).
+//! quoted amount, and takes them back when the charge is refunded or
+//! disputed. Without Stripe, the operator records packages paid otherwise
+//! (`rfpii-api admin add-credits`).
 
 use anyhow::Result;
 use axum::http::StatusCode;
@@ -19,9 +20,14 @@ use crate::server::AppState;
 type HmacSha256 = hmac::Hmac<sha2::Sha256>;
 
 /// Whether Stripe Checkout is configured: a secret key, and the tax rate
-/// that puts VAT on each line.
+/// that puts VAT on each line (an empty value is none).
 pub fn checkout_configured(cfg: &Config) -> bool {
-    cfg.stripe_secret_key.is_some() && cfg.stripe_tax_rate_id.is_some()
+    secret_key(cfg).is_some() && cfg.stripe_tax_rate_id.as_deref().is_some_and(|t| !t.trim().is_empty())
+}
+
+/// The Stripe secret key, unless it is unset or empty.
+fn secret_key(cfg: &Config) -> Option<&str> {
+    cfg.stripe_secret_key.as_deref().filter(|k| !k.trim().is_empty())
 }
 
 /// The `Stripe-Signature` value for a payload (tests and tools).
@@ -38,8 +44,12 @@ fn v1(secret: &str, timestamp: i64, body: &[u8]) -> String {
 
 /// Check a `Stripe-Signature` header: a `t=` timestamp within `tolerance`
 /// seconds of `now`, and a `v1=` HMAC-SHA256 of "t.body" with the
-/// endpoint's secret, compared in constant time.
+/// endpoint's secret, compared in constant time. An empty secret verifies
+/// nothing: anyone can sign with it.
 pub fn verify_signature(header: &str, body: &[u8], secret: &str, now: i64, tolerance: i64) -> Result<(), &'static str> {
+    if secret.trim().is_empty() {
+        return Err("this server has no Stripe webhook secret");
+    }
     let mut t: Option<i64> = None;
     let mut sigs = Vec::new();
     for part in header.split(',') {
@@ -117,7 +127,7 @@ pub fn session_form(cfg: &Config, account: &crate::accounts::Account, p: &Purcha
 
 /// Create the Checkout Session for a pending purchase; its id and URL.
 pub async fn create_session(state: &AppState, account: &crate::accounts::Account, p: &Purchase, back: ReturnUrls) -> Result<(String, String), ApiError> {
-    let Some(key) = &state.cfg.stripe_secret_key else { return Err(not_configured()) };
+    let Some(key) = secret_key(&state.cfg) else { return Err(not_configured()) };
     let form = session_form(&state.cfg, account, p, back);
     let res = state
         .http
@@ -139,7 +149,9 @@ pub async fn create_session(state: &AppState, account: &crate::accounts::Account
 }
 
 /// Act on a verified Stripe event; whether it changed anything. Each event
-/// is handled once (its id is recorded), and each purchase is paid once.
+/// is handled once (its id is recorded), each purchase is paid once, and a
+/// refund or dispute takes back what its amounts call for, however often
+/// Stripe sends it.
 pub async fn handle_event(state: &AppState, event: Value) -> Result<bool> {
     let now = state.clock.now();
     let prices = state.prices.clone();
@@ -153,10 +165,12 @@ pub async fn handle_event(state: &AppState, event: Value) -> Result<bool> {
             if !fresh {
                 return Ok(false);
             }
-            let session = &event["data"]["object"];
+            let object = &event["data"]["object"];
             let changed = match kind.as_str() {
-                "checkout.session.completed" | "checkout.session.async_payment_succeeded" => crate::purchases::complete(&tx, now, &prices, session)?,
-                "checkout.session.expired" => crate::purchases::expire(&tx, now, session)?,
+                "checkout.session.completed" | "checkout.session.async_payment_succeeded" => crate::purchases::complete(&tx, now, &prices, object)?,
+                "checkout.session.expired" => crate::purchases::expire(&tx, now, object)?,
+                "charge.refunded" => crate::purchases::refunded(&tx, now, object)?,
+                "charge.dispute.created" | "charge.dispute.closed" => crate::purchases::disputed(&tx, now, object)?,
                 _ => false,
             };
             tx.commit()?;
@@ -186,5 +200,16 @@ mod tests {
         // several signatures (a secret being rolled): one valid is enough
         let two = format!("t=1000,v1=00,{}", h.split(',').nth(1).unwrap());
         assert!(verify_signature(&two, body, "whsec_test", 1_000, 300).is_ok());
+    }
+
+    #[test]
+    fn an_empty_secret_verifies_nothing() {
+        // HMAC takes a key of any length, the empty one too: an event signed
+        // with it must not pass
+        let body = br#"{"id":"evt_1","type":"checkout.session.completed"}"#;
+        for secret in ["", " "] {
+            let h = signature_header(secret, 1_000, body);
+            assert!(verify_signature(&h, body, secret, 1_000, 300).is_err(), "{secret:?}");
+        }
     }
 }

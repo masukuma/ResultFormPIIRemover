@@ -246,9 +246,12 @@ Useful flags:
 - `--kenya-host HOST`: a model host in Kenya. Every call that sends a page to
   any other remote host (the review, `--orient`, `--vlm-fallback`) is a
   transfer of personal data abroad, recorded in `<out>/transfers.jsonl` with
-  what reg. 41(2) of the Data Protection (General) Regulations asks: date and
-  time, recipient, justification, a description of the data, and hashes of
-  the images sent.
+  what reg. 41(2) of the Data Protection (General) Regulations lists for a
+  transfer that relies on appropriate safeguards (date and time, recipient,
+  justification, a description of the data; kept and provided to the Data
+  Commissioner on request), plus hashes of the images sent. For a transfer on
+  another basis, the same record is, on our reading, the proof s.48 of the Act
+  and reg. 5(3) call for.
 - `--keep-stamps`: never mask a stamp; an ID, phone number or signature a
   stamp lies over stays visible. By default each number's line across a
   stamp is blacked whole, and a signature's row gets a line through its
@@ -345,4 +348,13 @@ cd rust && cargo test --release
 ```
 
 The tests use synthetic forms and a stub Ollama server. No real forms are
-needed, and none are in the repo.
+needed. One real form is in the repo, though:
+`templates/form34a_2022/reference.png` is a photograph of a real 2022 Form
+34A with the officers' names, signatures and other handwriting painted out.
+The printed form, the polling station's name and codes, the candidates and
+the results remain, with fragments of strokes, a line through the empty
+agents' table and part of the presiding officer's stamp. The template loader
+needs it, the dataset builder draws its synthetic Forms 34A on it, the tests
+load it, and the API image copies it, so it stays. It is also in the git
+history, so deleting the file would not remove it; only purging it from the
+history on GitHub would.

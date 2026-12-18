@@ -1,5 +1,6 @@
 //! `/v1/admin/*`: what the `admin` command does, over HTTP, for a bearer of
-//! ADMIN_TOKEN. Without ADMIN_TOKEN these routes answer 404.
+//! ADMIN_TOKEN. Without ADMIN_TOKEN (or with an empty one) these routes
+//! answer 404.
 
 use axum::extract::{Path, Request, State};
 use axum::http::{StatusCode, header};
@@ -19,7 +20,8 @@ const ACTOR: &str = "admin-api";
 /// Let the request through only with `Authorization: Bearer ADMIN_TOKEN`,
 /// compared in constant time.
 pub async fn require_token(State(s): State<AppState>, req: Request, next: Next) -> Response {
-    let Some(token) = &s.cfg.admin_token else {
+    // an empty token would match a request with no Authorization header
+    let Some(token) = s.cfg.admin_token.as_deref().filter(|t| !t.trim().is_empty()) else {
         return ApiError::new(StatusCode::NOT_FOUND, None, "Not Found", "no such route; see /v1/openapi.json").into_response();
     };
     let given = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");

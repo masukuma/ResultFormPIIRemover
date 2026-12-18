@@ -215,12 +215,15 @@ them against the account's free forms and credits (`402`, see
 [Free forms, packages and billing](#free-forms-packages-and-billing)),
 reserves them, and queues the job. The response lists `warnings`: reasons
 the release gate will hold every form (a DPIA submitted less than 60 days
-ago, no vision model configured).
+ago, no vision model configured), and why more forms were reserved than
+counted (instructions the orchestrator compiles: see
+[Free forms, packages and billing](#free-forms-packages-and-billing)).
 
 **Idempotency.** With `Idempotency-Key`, the same key and the same body
 (compared as canonical JSON) return the same job, with
 `Idempotent-Replayed: true`; the same key with a different body is `422
-idempotency-key-reused`. Keys are kept 24 hours.
+idempotency-key-reused`. Keys are kept 24 hours; after that, the key starts a
+new job.
 
 ```bash
 curl -s "$API/v1/jobs?limit=20" -H "Authorization: Bearer $KEY"             # newest first
@@ -284,7 +287,10 @@ curl -s -o job.zip $API/v1/jobs/$JOB/archive -H "Authorization: Bearer $KEY"  # 
 The outputs are what `rfpii job` put in `public/`: the released PDFs and
 their manifests, `ledger.jsonl`, `batches/`, `signing_key.pub.pem` and
 `transfers.jsonl`. When nothing was released, the transfers record is kept
-from `staging/` and listed as `transfers.jsonl` all the same. A path must be
+from `staging/` and listed as `transfers.jsonl` all the same. A job that
+failed or was canceled counts no forms, so what it released before it
+stopped is deleted (recorded as a deletion) and only its transfers record
+is listed. A path must be
 one the listing gives (`400` for a path with `..`, a backslash or an empty
 component; `404` for anything else); nothing else of a job's folder can be
 reached. These routes are `409` until the job has ended and `410` once its
@@ -554,10 +560,19 @@ for one package, $428.20 for ten. How the price was set and the quote are
 in [PRICING.md](PRICING.md); every figure is configuration
 ([`api/README.md`](api/README.md#configuration)).
 
-- **Only released forms count.** A held form, or one in a group the gate
-  held, uses neither a free form nor a credit. A job never counts more forms
-  than it reserved (if the orchestrator chose to read a file page by page
-  where the count read it whole, the extra forms are free).
+- **Only released forms count, and a job reserves every form it may
+  release.** A held form, or one in a group the gate held, uses neither a
+  free form nor a credit. A job's forms are counted as `per_page` reads its
+  files (a PDF of several pages is one form unless it is a scan or
+  `per_page` is `yes`). When the server has an orchestrator model and the
+  job has `instructions`, the policy the orchestrator compiles from them
+  replaces the request's, `per_page` included, and may read any file page
+  by page: such a job reserves every page of every file (`forms_requested`;
+  a warning says so, and so does a `402`). It still counts only what it
+  releases, so the rest of the reservation is let go when it ends. Every
+  form a job releases is counted: should one release more than it reserved
+  (a count that was wrong), the excess is taken from the credits available,
+  and what they don't cover is owed.
 - **Reserve, then settle.** A job reserves its forms when it is created:
   the free forms the account has left first, then credits that are available
   (bought, less used, expired and reserved). When both together are too
@@ -566,15 +581,17 @@ in [PRICING.md](PRICING.md); every figure is configuration
   (`packages_needed`, `GET /v1/billing/quote`, `POST /v1/billing/checkout`).
   When the job ends, the forms it released are counted: as free forms, as
   many as the account has left (its own reservation included), then as
-  credits (never more than it reserved); one usage record says how many of
-  each, and the rest of the reservation is let go. A failed or canceled job
-  counts nothing. The free forms are given once and never renewed: a new
-  month brings no more.
+  credits; one usage record says how many of each, and the rest of the
+  reservation is let go. A failed or canceled job counts nothing, and what
+  it released before it stopped is deleted. The free forms are given once
+  and never renewed: a new month brings no more.
   Admission and settlement each run in one `IMMEDIATE` SQLite transaction,
   so jobs started at once never reserve more than there is.
 - **Credits** are kept in a ledger of signed entries (a purchase adds its
-  forms; a settled job, an expiry or the operator's adjustment takes
-  some), so the balance is their sum and every change can be traced.
+  forms; a settled job, an expiry, a refund or the operator's adjustment
+  takes some), so the balance is their sum and every change can be traced.
+  `credits` shows `bought`, `used`, `expired`, `adjusted`, `refunded`,
+  `reserved`, `available` and `owed`.
   Credits don't expire unless `CREDIT_EXPIRY_DAYS` is set; then a purchase's
   credits expire that many days after it, except what a running job holds,
   and jobs use the soonest-expiring credits first.
@@ -598,8 +615,35 @@ in [PRICING.md](PRICING.md); every figure is configuration
   `mismatch`, what Stripe charged is recorded, nothing is added, and the
   operator settles it by hand (a tax rate that isn't 16% exclusive does
   this). `checkout.session.expired` marks the purchase expired. Send those
-  three events to the endpoint. Without `STRIPE_SECRET_KEY` and
-  `STRIPE_TAX_RATE_ID`, Checkout answers `501`.
+  three events to the endpoint, and the three below. Without
+  `STRIPE_SECRET_KEY` and `STRIPE_TAX_RATE_ID`, Checkout answers `501`;
+  without `STRIPE_WEBHOOK_SECRET` the webhook answers `501` to every event,
+  and the server refuses to start with a Stripe key but no webhook secret
+  (an empty value counts as none).
+- **Refunds and disputes** (with Stripe). `charge.refunded` (its
+  `amount_refunded` is what was refunded in all) takes back the purchase's
+  forms in proportion to what was charged, rounded up, and all of them once
+  the whole amount is refunded; the purchase becomes `partially_refunded` or
+  `refunded`. `charge.dispute.created` takes back the disputed amount's
+  share the same way while the dispute is open (an inquiry too), and the
+  purchase is `disputed`; `charge.dispute.closed` gives the forms back if
+  the dispute was won (or the inquiry closed), and keeps them taken back if
+  it was lost. Forms are taken from what is left of the purchase's own
+  credits first, then from the account's other available credits. Forms
+  the account has already used can't be taken back: they are **owed**
+  (`credits.owed`), and the account starts no job (`402 credits-owed`,
+  saying how to buy) until a purchase or the operator's adjustment covers
+  them; a new purchase covers what is owed first. Each purchase shows
+  `refunded_cents`, `dispute` (`status`, `amount_cents`) and
+  `forms_taken_back`; the account's `purchases` summary counts each status
+  and gives `total_paid_cents` net of what was refunded or is disputed,
+  with `total_refunded_cents` and `total_disputed_cents`. Each change is in
+  the audit log (`purchase.refunded`, `purchase.disputed`,
+  `purchase.dispute_closed`, and `credits.owed`). The events are handled
+  by what they say, not by how many arrive: one sent again, or an older one
+  (a smaller refunded amount, an open dispute already closed) changes
+  nothing, and a refund that arrives before the payment is taken back when
+  the payment is recorded.
 - **Without Stripe** the operator records packages paid otherwise (a bank
   transfer): `rfpii-api admin add-credits --account acct_… --packages 2
   --reference "bank transfer 123"` (or `POST /v1/admin/accounts/{id}/credits`)
@@ -675,6 +719,7 @@ too large, timeout, a panic) are problem documents too, of type
 | <a id="problem-invalid-controller"></a>`invalid-controller` | 422 | the controller record lacks a required field |
 | <a id="problem-idempotency-key-reused"></a>`idempotency-key-reused` | 422 | the key was used with another request in the last 24 hours |
 | <a id="problem-insufficient-credits"></a>`insufficient-credits` | 402 | more forms than the account's free forms left and the credits available together (`forms_requested`, `free_forms_left`, `credits_available`, `buy`) |
+| <a id="problem-credits-owed"></a>`credits-owed` | 402 | the account owes forms: credits of a refunded or disputed purchase had already been used (`credits_owed`, `forms_requested`, `buy`) |
 | <a id="problem-rate-limited"></a>`rate-limited` | 429 | over the rate limit (`retry_after`) |
 | <a id="problem-invalid-signature"></a>`invalid-signature` | 400 | a Stripe webhook whose signature doesn't verify |
 | <a id="problem-billing-not-configured"></a>`billing-not-configured` | 501 | Stripe Checkout is not configured (`STRIPE_SECRET_KEY` and `STRIPE_TAX_RATE_ID`), or the webhook has no secret |
@@ -685,8 +730,12 @@ too large, timeout, a panic) are problem documents too, of type
 
 - **Least data.** Originals are deleted when the job that used them ends
   (its `in/` folder and the uploaded files), with what was redacted but not
-  released (`staging/`, `review/`, `quarantine/`, `defects/`). Uploads no job
-  used are deleted after `RETENTION_UNUSED_FILE_HOURS` (24); outputs
+  released (`staging/`, `review/`, `quarantine/`, `defects/`, and `tmp/`,
+  where `rfpii` keeps the originals it took out of zips). Uploads no job
+  used are deleted after `RETENTION_UNUSED_FILE_HOURS` (24), and what a
+  request left when it ended early (an upload cut short, the folder of a
+  job that was never queued) once it is older than twice
+  `REQUEST_TIMEOUT_SECS` (at least an hour); outputs
   `RETENTION_OUTPUT_DAYS` (30) after the job ends. `RETENTION_INPUT_DAYS`
   keeps inputs longer, if the controller instructs it. A sweeper enforces
   this and records every deletion (what, when, why) in the database. The
@@ -733,8 +782,11 @@ out (see also `legal/A-data-protection.md`). It is a summary for the
 operator, not legal advice.
 
 - **The customer is the controller; the operator is its processor**
-  (§2.9). Each account's controller record names the customer as
-  controller, with its registration, legal basis and purpose; the platform
+  (§2.9). That is the platform's position and the authors' reading, not a
+  ruling: an operator that processes a form other than as the customer
+  instructs is deemed the controller for that processing (s.42(3)). Each
+  account's controller record names the customer as controller, with its
+  registration, legal basis and purpose; the platform
   sets `operator_role: "processor"` and lists itself, and the model host
   when pages are sent to one, among the processors. The record's hash and
   main fields go into every manifest `rfpii` writes. The operator should
@@ -751,8 +803,11 @@ operator, not legal advice.
   verified crops (HARNESS.md §2, §7).
 - **Transfers abroad are recorded.** Every call that sends a page to a
   model host outside Kenya is recorded in `transfers.jsonl` with what
-  regulation 41(2) asks (date and time, recipient, justification,
-  description of the data, hashes of the images); it is part of every job's
+  regulation 41(2) asks of a transfer that relies on appropriate
+  safeguards (date and time, recipient, justification, description of the
+  data), kept and provided to the Data Commissioner on request, plus hashes
+  of the images; for a transfer on another basis it is, on our reading, the
+  proof s.48 and regulation 5(3) call for. It is part of every job's
   outputs (§2.1). Name hosts in Kenya in `KENYA_HOSTS`.
 - **Regulation 26: election data in Kenya.** Processing "for the purpose of
   … facilitating the conduct of elections" must go "through a server and

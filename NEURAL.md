@@ -425,7 +425,8 @@ templates stop being needed for new printings.
   corpora and portal downloads (once the DPIA covers them) are the answer;
   the gold set says whether it worked.
 - **The student learns the teacher's mistakes.** That is why the gold set
-  is labelled by people, and why kind-1 disagreements go first.
+  measures truth on synthetic forms with exact labels, not only agreement
+  with the teacher (§6.1), and why kind-1 disagreements go first (§6.3).
 - **Shift between years, counties and devices.** Splits by constituency,
   a gold set across years, and a pilot (HARNESS.md) before each new set.
 - **A confident miss.** Networks fail without warning. Until stage E, a
