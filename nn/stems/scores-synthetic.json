@@ -1,0 +1,174 @@
+{
+ "schema": "rfpii/nn-stem-scores/1",
+ "pages": {
+  "training": 38,
+  "held_out": 10
+ },
+ "test": {
+  "stamp": 0.5,
+  "dark": 0.95,
+  "rule": 0.95
+ },
+ "note": "The 48 synthetic pages of the 106 that scores.json was measured on, made again from their seeds (rfpii dataset synth --seed 7000 --count 48 --max-side 1280; rfpii dataset ink --max-side 1280, split key seed:N, group synthetic) and scored on 18 December 2026 under the current test (each output's IoU at least its threshold, inkset.THRESHOLDS). Every agreement and IoU here equals scores.json's synthetic group to 5 decimals, so the pages and the scoring reproduce. These pages are not the test: the test is on all 74 training pages, 36 of them real forms, which are not on this machine; scores.json's note gives the verdicts there. On synthetic pages alone the hand-written stem's stamp ink falls short (IoU 0.35 training, 0.49 held out), as NEURAL.md section 12 says of synthetic pages and the 2022 Forms 34B; dark ink and rules pass, and neither other stem passes anything.",
+ "stems": {
+  "written": {
+   "file": "written.npz",
+   "train": {
+    "pages": 38,
+    "passes": false,
+    "stamp": {
+     "iou": 0.00388,
+     "recall": 1.0,
+     "precision": 0.00388,
+     "agreement": 0.00388,
+     "ink_share": 0.00388
+    },
+    "dark": {
+     "iou": 0.12599,
+     "recall": 1.0,
+     "precision": 0.12599,
+     "agreement": 0.12599,
+     "ink_share": 0.12599
+    },
+    "rule": {
+     "iou": 0.07315,
+     "recall": 1.0,
+     "precision": 0.07315,
+     "agreement": 0.07315,
+     "ink_share": 0.07315
+    }
+   },
+   "held": {
+    "pages": 10,
+    "passes": false,
+    "stamp": {
+     "iou": 0.00541,
+     "recall": 1.0,
+     "precision": 0.00541,
+     "agreement": 0.00541,
+     "ink_share": 0.00541
+    },
+    "dark": {
+     "iou": 0.12959,
+     "recall": 1.0,
+     "precision": 0.12959,
+     "agreement": 0.12959,
+     "ink_share": 0.12959
+    },
+    "rule": {
+     "iou": 0.08136,
+     "recall": 1.0,
+     "precision": 0.08136,
+     "agreement": 0.08136,
+     "ink_share": 0.08136
+    }
+   }
+  },
+  "hand": {
+   "file": "hand.npz",
+   "train": {
+    "pages": 38,
+    "passes": false,
+    "stamp": {
+     "iou": 0.34819,
+     "recall": 0.56253,
+     "precision": 0.47748,
+     "agreement": 0.99591,
+     "ink_share": 0.00388
+    },
+    "dark": {
+     "iou": 0.99338,
+     "recall": 0.99674,
+     "precision": 0.99662,
+     "agreement": 0.99916,
+     "ink_share": 0.12599
+    },
+    "rule": {
+     "iou": 0.99066,
+     "recall": 0.9962,
+     "precision": 0.99442,
+     "agreement": 0.99931,
+     "ink_share": 0.07315
+    }
+   },
+   "held": {
+    "pages": 10,
+    "passes": false,
+    "stamp": {
+     "iou": 0.49088,
+     "recall": 0.59855,
+     "precision": 0.73182,
+     "agreement": 0.99664,
+     "ink_share": 0.00541
+    },
+    "dark": {
+     "iou": 0.99443,
+     "recall": 0.99737,
+     "precision": 0.99704,
+     "agreement": 0.99928,
+     "ink_share": 0.12959
+    },
+    "rule": {
+     "iou": 0.99337,
+     "recall": 0.99743,
+     "precision": 0.99592,
+     "agreement": 0.99946,
+     "ink_share": 0.08136
+    }
+   }
+  },
+  "trained": {
+   "file": "trained.npz",
+   "train": {
+    "pages": 38,
+    "passes": false,
+    "stamp": {
+     "iou": 0.0,
+     "recall": 0.0,
+     "precision": 1.0,
+     "agreement": 0.99612,
+     "ink_share": 0.00388
+    },
+    "dark": {
+     "iou": 0.87916,
+     "recall": 0.96527,
+     "precision": 0.90788,
+     "agreement": 0.98328,
+     "ink_share": 0.12599
+    },
+    "rule": {
+     "iou": 0.82837,
+     "recall": 0.90197,
+     "precision": 0.91033,
+     "agreement": 0.98633,
+     "ink_share": 0.07315
+    }
+   },
+   "held": {
+    "pages": 10,
+    "passes": false,
+    "stamp": {
+     "iou": 0.0,
+     "recall": 0.0,
+     "precision": 1.0,
+     "agreement": 0.99459,
+     "ink_share": 0.00541
+    },
+    "dark": {
+     "iou": 0.89071,
+     "recall": 0.97459,
+     "precision": 0.91189,
+     "agreement": 0.9845,
+     "ink_share": 0.12959
+    },
+    "rule": {
+     "iou": 0.85328,
+     "recall": 0.92307,
+     "precision": 0.91861,
+     "agreement": 0.98709,
+     "ink_share": 0.08136
+    }
+   }
+  }
+ }
+}
