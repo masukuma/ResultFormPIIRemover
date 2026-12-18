@@ -159,6 +159,21 @@ pub struct Config {
     /// Width of the library's page images, px
     #[arg(long, env = "LIBRARY_PAGE_WIDTH", default_value_t = 1400)]
     pub library_page_width: u32,
+    /// The organisation that runs the library, named above its pages (none: not named)
+    #[arg(long, env = "LIBRARY_ORG_NAME", default_value = "")]
+    pub library_org_name: String,
+    /// A logo for the library's pages (PNG, JPEG, SVG, WebP or GIF; none: no logo)
+    #[arg(long, env = "LIBRARY_LOGO")]
+    pub library_logo: Option<PathBuf>,
+    /// Links above the library's pages, LABEL=URL,... (https, http, mailto or tel)
+    #[arg(long, env = "LIBRARY_LINKS", value_delimiter = ',')]
+    pub library_links: Vec<String>,
+    /// The library's accent colour, #RRGGBB (buttons, the top rule; none: the default)
+    #[arg(long, env = "LIBRARY_ACCENT")]
+    pub library_accent: Option<String>,
+    /// Most forms one "Download all" zip may hold
+    #[arg(long, env = "LIBRARY_ZIP_MAX_FORMS", default_value_t = 2000)]
+    pub library_zip_max_forms: usize,
     /// Requests per second per IP address on the library's pages and images
     #[arg(long, env = "LIBRARY_RATE_LIMIT_PER_SEC", default_value_t = 5.0)]
     pub library_rate_limit_per_sec: f64,
@@ -262,7 +277,9 @@ impl Config {
     /// off, and `STRIPE_WEBHOOK_SECRET=` is no secret, not an empty HMAC
     /// key anyone can sign with (a compose file's `${VAR:-}` gives "").
     pub fn normalize(&mut self) {
-        for list in [&mut self.orchestrator_models, &mut self.vision_models, &mut self.kenya_hosts, &mut self.cors_allow_origins, &mut self.library_publishers] {
+        for list in
+            [&mut self.orchestrator_models, &mut self.vision_models, &mut self.kenya_hosts, &mut self.cors_allow_origins, &mut self.library_publishers, &mut self.library_links]
+        {
             *list = list.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         }
         for setting in
@@ -274,6 +291,12 @@ impl Config {
         }
         if self.certificate.as_ref().is_some_and(|c| c.as_os_str().to_string_lossy().trim().is_empty()) {
             self.certificate = None;
+        }
+        if self.library_logo.as_ref().is_some_and(|c| c.as_os_str().to_string_lossy().trim().is_empty()) {
+            self.library_logo = None;
+        }
+        if self.library_accent.as_deref().is_some_and(|v| v.trim().is_empty()) {
+            self.library_accent = None;
         }
     }
 
@@ -307,6 +330,7 @@ impl Config {
         if self.library_rate_limit_per_sec <= 0.0 {
             bail!("rate limits must be above zero");
         }
+        crate::http::library::check_branding(self)?;
         if self.stripe_secret_key.is_some() && self.stripe_webhook_secret.is_none() {
             bail!(
                 "STRIPE_SECRET_KEY is set but STRIPE_WEBHOOK_SECRET is not: Checkout would take payments no webhook could confirm. \

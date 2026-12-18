@@ -327,8 +327,37 @@ curl -s -X DELETE "$API/v1/admin/library/doc_019a…?reason=a%20complaint" -H "A
 
 The list is `{data, total, has_more, next_offset, facets: {form, county,
 year}}`, each facet the matching forms' counts (ignoring its own filter).
-In a browser, `/library` is the search and `/library/{id}` the reader; see
-[The library](#the-library).
+
+```bash
+# Browse as the portal does: the elections, then an area of one with its
+# counts, the areas below with theirs, and its forms, Reported or Pending.
+# area: none (Kenya), county 047, constituency 047288, ward 0472881375,
+# centre 0472881375002 (dashes allowed); position PRES|MNA|MCA|GOV|SEN|CWMNA;
+# series A (default), B or C; date one of the election's; limit 1-1000, offset
+curl -s $API/v1/library/elections
+curl -s "$API/v1/library/areas?election=ge-2022&area=047-288&position=PRES&series=A"
+
+# The operator: an election (JSON, or CSV of its contests) and its register
+# of polling stations (CSV or JSON); see "Elections" and "The register" below
+curl -s -X PUT $API/v1/admin/library/elections/ge-2022 -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" --data-binary @ge-2022.json
+curl -s -X PUT $API/v1/admin/library/elections/ge-2022/register -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: text/csv" --data-binary @register.csv
+curl -s -X DELETE $API/v1/admin/library/elections/ge-2022 -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+An area is `{object: "library_area", election, area: {code, level, name,
+stations}, breadcrumb, filters, register, totals, by_position, children,
+forms, unplaced}`; each count is `{reported, expected, other, percent}`
+(`expected` and `percent` null without a register; `other` counts forms
+the register doesn't expect: a second copy, or a station it doesn't list).
+Saving an election returns it with `expected_forms` by series,
+`reported_forms` and `documents`; loading a register returns the same
+with `object: "library_register"`, how many counties, constituencies,
+wards and centres it has, and `name_conflicts` (an area given two names:
+the first is kept). In a browser, `/library` is the default election's
+national page, `/library/search` the search and `/library/{id}` the
+reader; see [The library](#the-library).
 
 ### Keys
 
@@ -441,16 +470,168 @@ At shutdown (SIGTERM or SIGINT) workers stop leasing; running jobs get
 
 ## The library
 
-A public, searchable library of released forms: a search page laid out
-like a scholarly search engine's (results with a thumbnail, a title, where
-the form is from, what was masked and a `[PDF]` link; narrowed by year,
-form and county), and a reader like a document-sharing site's (the pages
-one under another, page thumbnails, zoom, the page you are on, the form's
-details, and a **Download PDF** button). No sign-in is needed. The reader
-shows the pages `LIBRARY_PAGES` names: `original` (the default) shows each
-form as it was submitted, personal data included; `redacted` shows the
-redacted pages. **The download is always the redacted PDF**, and every page
-says which is which. The same is JSON at `/v1/library`.
+A public library of released forms, browsed as a commission's result-forms
+portal is (an election, then Kenya, a county, a constituency, a county
+assembly ward, a polling centre, and a row per station and position),
+searched like a scholarly search engine (results with a thumbnail, a
+title, where the form is from, what was masked and a `[PDF]` link;
+narrowed by year, form and county), and read like a document-sharing
+site's documents (the pages one under another, page thumbnails, zoom, the
+page you are on, the form's details, and a **Download PDF** button). No
+sign-in is needed. The reader shows the pages `LIBRARY_PAGES` names:
+`original` (the default) shows each form as it was submitted, personal data
+included; `redacted` shows the redacted pages. **The download is always the
+redacted PDF** (one form, or an area's as a zip), and every page says which
+is which. The same is JSON at `/v1/library` and `/v1/library/areas`.
+
+**Browsing.** The pages, each with the search box at the top and a
+breadcrumb (Kenya › county › constituency › ward › centre):
+
+| Page | What it shows |
+|---|---|
+| `/library` | The default election's national page (as the portal opens). An old search link (`/library?q=…`, or any of `form`, `county`, `year`, `sort`, `page`) is redirected (308) to `/library/search` with its query. |
+| `/library/elections` | Every election, the default marked, then the years whose forms no election claims. |
+| `/library/elections/{election}` | Kenya: the counties, each with "Reported X of Y" and a bar; Kenya's own tallies (Form 34C) under series C. |
+| `/library/elections/{election}/047` | A county: its constituencies; its tallies (37C, 38C, 39C) under C. |
+| `…/047/288` | A constituency: its wards; its tallies (34B, 35B, 37B, 38B, 39B) under B. |
+| `…/047/288/1375` | A county assembly ward: its polling centres; its 36B under B. |
+| `…/047/288/1375/002` | A polling centre: the portal's table, one row per station (stream) and position: "Election/Date – Position", the polling station and stream, Reported (with **View** and **Download**) or Pending, 50 rows a page with page links. |
+| `…/047/288/1375/002/02` | A station: its centre's page at its rows (`#s02`). |
+| `…/forms.zip` | The area's forms under the filters, as one zip (see below). |
+| `/library/search` | The search. |
+| `/library/{id}` | The reader. |
+
+Segments are the area's codes at their widths (county 3 digits,
+constituency 3, ward 4, centre 3, stream 2), so a link reads as the code
+the forms carry and never clashes with `/library/{id}`. Every area page
+takes `position` (`pres`, `mna`, `mca`, `gov`, `sen`, `cwmna`), `series`
+(`A`, the default: polling station forms; `B`: constituency tallies, and
+the wards' 36B; `C`: county tallies, and the national 34C) and `date` (one
+of the election's dates, when it has more than one), as a form of selects
+that applies as soon as one is chosen; a side panel has the count, the
+count by position, **Download all**, and a by-election's contests. With a
+register, a station or tally no form reports yet is listed **Pending**
+(it has no reader); without one, areas are counted by the forms they have
+and named by their codes ("Constituency 288", the county's name for a
+county). Names come from the election's register, else from another
+election's, else the code.
+
+**Placing a form.** Each form is placed by its form number and the code of
+where it is from: the KIEMS file name (`1_34A_047288137500202_…`), the
+portal's (`F35A-001-001-0001-001-02.pdf`; a tally's stops at the area it
+tallies, `F35B-001-001`, `F37C-001`, `F34C`), the manifest's KIEMS fields,
+or a Form 34B page's QR code. The form's number is its position (34
+President, 35 MNA, 36 MCA, 37 Governor, 38 Senator, 39 County Woman MNA),
+its letter the series (A a polling station's, B a constituency's tally and
+36B a ward's, C a county's tally and 34C the national one). It belongs to
+the election that contests its position where it is from on the day it
+was captured (up to 30 days after the contest, one before), or in its
+year; else, a form with no date goes to the default election, and a form
+no election claims is listed under its year (`/library/elections/2022`).
+Forms published before this version are placed when the server starts,
+from their stored manifests. A form with no number or code is counted at
+Kenya's level as not placed, and found by the search.
+
+**Elections.** `PUT /v1/admin/library/elections/{id}` (admin token)
+adds or replaces one; the id is 2 to 48 lowercase letters, digits and
+dashes, starting with a letter (`ge-2022`, `by-2023-03`). As JSON
+(`Content-Type: application/json`):
+
+```json
+{"name": "General Election 2022", "kind": "general", "default": true,
+ "date": "2022-08-09", "positions": ["PRES", "MNA", "MCA", "GOV", "SEN", "CWMNA"],
+ "contests": [{"position": "GOV", "date": "2022-08-29", "areas": ["001", "037"]},
+              {"position": "MNA", "date": "2022-08-29", "areas": ["015-263", "024-123"]}]}
+```
+
+| Field | |
+|---|---|
+| `name` | Required; at most 120 characters. |
+| `kind` | Required: `general` or `by-election`. |
+| `default` | `true`: the library opens on it (the one default; others lose it). |
+| `date`, `positions`, `areas` | One contest of each position on `date`, everywhere, or in `areas` if given. |
+| `contests` | `[{position, date, areas}]`, besides or instead: a postponed contest, or each by-election. |
+
+A position is its code, its name or its forms' number (`PRES`, `MNA`,
+`MCA`, `GOV`, `SEN`, `CWMNA`; `Senator`; `35`); a date is `YYYY-MM-DD`; an
+area is a code (county `001`, constituency `001001` or `001-001`, ward
+`0010010001` or `001-001-0001`; `1` is county `001`). The most specific
+contest of a position wins where they overlap, so a postponed contest
+moves its areas' forms to its date; the same position twice in the same
+area is refused. A by-election names the areas of each contest. At most
+5,000 contests. As CSV (`Content-Type: text/csv`, a header, one row per
+contest and area; rows of one position and date make one contest):
+
+| Column | |
+|---|---|
+| `name`, `kind` | Required, the same on every row. |
+| `position`, `date` | Required. |
+| `area` | Optional: a code; empty for everywhere. |
+| `default` | Optional: `yes`/`no`, `true`/`false`, `1`/`0`; the same on every row. |
+| `election` | Optional: if given, the id in the URL. |
+
+```csv
+name,kind,position,date,area
+By-elections 2023,by-election,MNA,2023-03-02,015-263
+By-elections 2023,by-election,MCA,2023-03-02,047-288-1375
+By-elections 2023,by-election,MCA,2023-03-02,022-115-0571
+```
+
+Saving reassigns every form to the elections that claim it and retitles
+them. `DELETE /v1/admin/library/elections/{id}` removes the election and
+its register; its forms go to another election, or their year's. Both are
+in the audit log (`library.election_saved`, `library.election_deleted`).
+
+**The register.** `PUT /v1/admin/library/elections/{id}/register` (admin
+token; the election first) replaces the election's polling stations, at
+most 200,000 and 64 MiB. As CSV (`text/csv`), a header and one row per
+station (stream); columns in any order, unknown columns refused:
+
+| Column | |
+|---|---|
+| `station_code` | The 15 digits: county 3, constituency 3, ward 4, centre 3, stream 2 (`047288137500202`). Or, instead: |
+| `county_code`, `constituency_code`, `ward_code`, `centre_code`, `stream_code` | The five parts, zero-padded to 3, 3, 4, 3 and 2 digits (so `47` is `047`). |
+| `county_name`, `constituency_name`, `ward_name`, `centre_name` | Optional: the areas' names (`NAIROBI CITY`, `STAREHE`, `NAIROBI CENTRAL`, `ST PETERS PRIMARY SCHOOL`); an area named twice keeps the first name and is reported in `name_conflicts`. |
+| `station_name` | Optional: the station's own name; else it is the centre's name and the stream (`ST PETERS PRIMARY SCHOOL 02`). |
+| `registered_voters` | Optional: a whole number (`1,012` is read as 1012). |
+| `election` | Optional: if given, the id in the URL. |
+
+```csv
+county_code,county_name,constituency_code,constituency_name,ward_code,ward_name,centre_code,centre_name,stream_code,registered_voters
+047,NAIROBI CITY,288,STAREHE,1375,NAIROBI CENTRAL,002,ST PETERS PRIMARY SCHOOL,01,612
+047,NAIROBI CITY,288,STAREHE,1375,NAIROBI CENTRAL,002,ST PETERS PRIMARY SCHOOL,02,598
+```
+
+As JSON (`application/json`): an array of objects with the same fields,
+or `{"stations": [...]}`; codes may be strings or numbers. Text is
+trimmed, at most 200 characters, with no control characters; a station
+listed twice is refused. From the register and the election's contests the
+library knows every form the election should have, its **slots**: per
+station, a Series A form of each position contested there; per
+constituency, a Series B tally of each (36B per ward); per county, the
+Series C tallies of Governor, Senator and Woman MNA; and the national 34C.
+A slot is reported by the first form placed in it; so an area's "Reported
+X of Y" counts forms, as the portal does. Loading is in the audit log
+(`library.register_loaded`).
+
+**Download all.** Every area page (and its filters) has a **Download all**
+link: `…/forms.zip`, the redacted PDFs of the area's forms, stored
+uncompressed and streamed as the zip is made, each named as the portal
+names it (`F34A-047-288-1375-002-02.pdf`; a second copy `…-2.pdf`), with an
+`index.csv` (file, document, title, form, position, area code, the PDF's
+SHA-256 and its reader's URL). At most `LIBRARY_ZIP_MAX_FORMS` forms (2000)
+in one (else the page says to choose a position or a smaller area, and the
+link answers 422), and four are made at once (else 503 with
+`Retry-After`). Each form counts as downloaded.
+
+**Branding.** The pages carry the operator's name and links, never the
+code's: `LIBRARY_TITLE` (the library's name), `LIBRARY_ORG_NAME` (a strip
+above every page, and the footer), `LIBRARY_LINKS` (`LABEL=URL,…` in that
+strip, such as an FAQ and a contact address; https, http, mailto or tel),
+`LIBRARY_LOGO` (a PNG, JPEG, SVG, WebP or GIF file shown beside the name)
+and `LIBRARY_ACCENT` (a `#RRGGBB` colour for the strip, buttons and links'
+focus). Unset, the pages are plain and carry no organisation's name. The
+elections are the operator's too, loaded as above.
 
 **Publishing.** The operator names the accounts that may publish in
 `LIBRARY_PUBLISHERS` (account ids, or `*`); a job of theirs asks with
@@ -483,9 +664,26 @@ the PDF, the manifest and the index entry. Publishing (`library.published`)
 and taking down (`library.taken_down`, with the reason) are in the audit
 log.
 
-**The pages.** Server-rendered HTML with one stylesheet and one small
-script, all from the server: the reader works without the script (it adds
-the zoom and the page counter). Every value put in a page is escaped. They
+**The reader.** As before, with where the form is from above it: the
+election, Kenya and each area, linked to their pages, with the same form at
+the station before and after it in the centre (or the area before and
+after, for a tally); its details name the areas as the register does; and
+"Other forms at this polling station" lists the station's other positions,
+Reported (linked) or Pending.
+
+**The pages.** Server-rendered HTML with one stylesheet and two small
+scripts, all from the server: the pages work without them (the reader's
+adds the zoom and the page counter, the browse pages' applies a filter as
+soon as it is chosen). Area pages and `/v1/library/areas` are sent with an
+`ETag` and `Cache-Control: public, max-age=60` (and answer
+`If-None-Match` with 304); the server keeps each built page until the
+library changes (a form is published or taken down, or an election or
+register is loaded). A page that counts more than 20,000 forms (Kenya's, a
+large county's) is kept up to 10 seconds while forms are only being added,
+so it isn't counted again for every request while results come in; a
+take-down or an operator's change rebuilds it at once. At a general
+election's size (46,000 stations, 280,000 forms) Kenya's page takes about
+0.3 s to build and every lower level under 20 ms. Every value put in a page is escaped. They
 are sent with `Content-Security-Policy: default-src 'none'; img-src 'self'
 data:; style-src 'self'; script-src 'self'; frame-ancestors 'none';
 base-uri 'none'; form-action 'self'`, `X-Frame-Options: DENY`,

@@ -66,6 +66,12 @@
           "429": {"$ref": "#/components/responses/TooManyRequests"}}}
     },
     "/library": {
+      "get": {"tags": ["library"], "summary": "The library's home: the current election's national page (HTML, public)", "operationId": "libraryHome", "security": [],
+        "description": "As a result-forms portal opens: the default election's counties, with how many of each county's forms are reported. A link of the old search page (any of q, form, county, year, sort, page) is redirected (301) to /library/search with its query.",
+        "parameters": [{"name": "q", "in": "query", "required": false, "description": "An old search link: redirected to /library/search", "schema": {"type": "string", "maxLength": 200}}],
+        "responses": {"200": {"description": "The page", "content": {"text/html": {}}, "headers": {"ETag": {"description": "Changes when the library does", "schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string"}, "example": "public, max-age=60"}}}, "301": {"description": "An old search link, moved to /library/search"}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/library/search": {
       "get": {"tags": ["library"], "summary": "The library's search page (HTML, public)", "operationId": "librarySearchPage", "security": [],
         "description": "Every word must match (as a prefix): county, constituency, ward or polling station code, form, election, year. Facets narrow by year, form and county.",
         "parameters": [
@@ -76,6 +82,34 @@
           {"name": "sort", "in": "query", "required": false, "schema": {"enum": ["relevance", "date"]}},
           {"name": "page", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 1, "maximum": 50}}],
         "responses": {"200": {"description": "The page", "content": {"text/html": {}}}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/library/elections": {
+      "get": {"tags": ["library"], "summary": "The elections the library is browsed by (HTML, public)", "operationId": "libraryElectionsPage", "security": [],
+        "description": "Each election the operator loaded, then the years whose forms no election claims. ?election=ID redirects to that election's page.",
+        "parameters": [{"name": "election", "in": "query", "required": false, "description": "Go to this election's page", "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "The page", "content": {"text/html": {}}, "headers": {"ETag": {"description": "Changes when the library does", "schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string"}, "example": "public, max-age=60"}}}, "303": {"description": "To the election asked for"}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/library/elections/{election}": {
+      "parameters": [{"name": "election", "in": "path", "required": true, "description": "An election's id (as the operator loaded it, e.g. ge-2022), or a year whose forms no election claims (2022)", "schema": {"type": "string", "pattern": "^([a-z][a-z0-9-]{1,47}|[0-9]{4}|undated)$"}}],
+      "get": {"tags": ["library"], "summary": "An election's national page: its counties, Reported X of Y (HTML, public)", "operationId": "libraryElectionPage", "security": [],
+        "description": "With the election's register, each county says how many of the forms expected are reported; without one, how many forms it has. Kenya's own tallies (Form 34C) are listed under series C. Filters: position, series, date.",
+        "parameters": [
+          {"name": "position", "in": "query", "required": false, "description": "Only one position's forms: PRES (34), MNA (35), MCA (36), GOV (37), SEN (38), CWMNA (39)", "schema": {"enum": ["pres", "mna", "mca", "gov", "sen", "cwmna", "PRES", "MNA", "MCA", "GOV", "SEN", "CWMNA"]}},
+          {"name": "series", "in": "query", "required": false, "description": "The form series: A (polling station), B (constituency, or ward for 36B, tallies), C (county, or national for 34C, tallies). A unless given.", "schema": {"enum": ["A", "B", "C", "a", "b", "c"]}},
+          {"name": "date", "in": "query", "required": false, "description": "Only the contests held on one of the election's dates", "schema": {"type": "string", "format": "date"}, "example": "2022-08-09"},
+          {"name": "page", "in": "query", "required": false, "description": "The page of a long table (50 rows a page)", "schema": {"type": "integer", "minimum": 1, "maximum": 2000}}],
+        "responses": {"200": {"description": "The page", "content": {"text/html": {}}, "headers": {"ETag": {"description": "Changes when the library does", "schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string"}, "example": "public, max-age=60"}}}, "304": {"description": "Not modified (If-None-Match)"}, "404": {"description": "No such election", "content": {"text/html": {}}}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/library/elections/{election}/{path}": {
+      "parameters": [{"name": "election", "in": "path", "required": true, "description": "An election's id (as the operator loaded it, e.g. ge-2022), or a year whose forms no election claims (2022)", "schema": {"type": "string", "pattern": "^([a-z][a-z0-9-]{1,47}|[0-9]{4}|undated)$"}}, {"name": "path", "in": "path", "required": true, "description": "An area by its codes, one segment a level: county (3 digits), constituency (3), ward (4), centre (3), as 047/288/1375/002. A fifth segment (the stream, 2 digits) redirects to its centre's page at that station's rows. A last segment forms.zip downloads the area's forms (under the filters) as one zip of their redacted PDFs.", "schema": {"type": "string"}, "example": "047/288/1375/002"}],
+      "get": {"tags": ["library"], "summary": "An area's page (county, constituency, ward or polling centre), or its forms as one zip (HTML or zip, public)", "operationId": "libraryAreaPage", "security": [],
+        "description": "Above a polling centre: the areas below, each with Reported X of Y, and the area's own tallies (series B and C). At a centre: one row per station and position, Reported (View, Download) or Pending, 50 a page. .../forms.zip: the redacted PDFs, named as the portal names them (F34A-047-288-1375-002-02.pdf) with an index.csv; at most LIBRARY_ZIP_MAX_FORMS forms (else 422), a few zips at once (else 503).",
+        "parameters": [
+          {"name": "position", "in": "query", "required": false, "description": "Only one position's forms: PRES (34), MNA (35), MCA (36), GOV (37), SEN (38), CWMNA (39)", "schema": {"enum": ["pres", "mna", "mca", "gov", "sen", "cwmna", "PRES", "MNA", "MCA", "GOV", "SEN", "CWMNA"]}},
+          {"name": "series", "in": "query", "required": false, "description": "The form series: A (polling station), B (constituency, or ward for 36B, tallies), C (county, or national for 34C, tallies). A unless given.", "schema": {"enum": ["A", "B", "C", "a", "b", "c"]}},
+          {"name": "date", "in": "query", "required": false, "description": "Only the contests held on one of the election's dates", "schema": {"type": "string", "format": "date"}, "example": "2022-08-09"},
+          {"name": "page", "in": "query", "required": false, "description": "The page of a long table (50 rows a page)", "schema": {"type": "integer", "minimum": 1, "maximum": 2000}}],
+        "responses": {"200": {"description": "The page, or the zip", "content": {"text/html": {}, "application/zip": {}}}, "302": {"description": "A station: its centre's page, at its rows"}, "304": {"description": "Not modified (If-None-Match)"}, "404": {"description": "No such election or area, or nothing to download", "content": {"text/html": {}}}, "422": {"description": "Too many forms for one zip", "content": {"text/html": {}}}, "429": {"$ref": "#/components/responses/TooManyRequests"}, "503": {"description": "Too many zips are being made", "content": {"text/html": {}}}}}
     },
     "/library/static/{file}": {
       "parameters": [{"name": "file", "in": "path", "required": true, "schema": {"enum": ["library.css", "reader.js"]}}],
@@ -115,6 +149,23 @@
           {"name": "offset", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 0}}],
         "responses": {"200": {"description": "A page of results", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LibraryList"}}}},
           "400": {"$ref": "#/components/responses/Problem"}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/v1/library/elections": {
+      "get": {"tags": ["library"], "summary": "The elections the library is browsed by", "operationId": "listLibraryElections", "security": [],
+        "responses": {"200": {"description": "The elections, the default first", "content": {"application/json": {"schema": {"type": "object", "properties": {"object": {"const": "list"}, "data": {"type": "array", "items": {"$ref": "#/components/schemas/LibraryElection"}}, "has_more": {"const": false}}}}}}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
+    },
+    "/v1/library/areas": {
+      "get": {"tags": ["library"], "summary": "An area of an election: its counts, the areas below with theirs, and its forms, Reported or Pending", "operationId": "getLibraryArea", "security": [],
+        "description": "The same hierarchy as the HTML pages. Counts are forms: with a register, reported of expected (and other: documents no expected form is reported by); without one, the documents there.",
+        "parameters": [
+          {"name": "election", "in": "query", "required": false, "description": "An election's id (the default election if not given)", "schema": {"type": "string"}, "example": "ge-2022"},
+          {"name": "area", "in": "query", "required": false, "description": "An area's code: none for Kenya, county (047), constituency (047288), ward (0472881375), centre (0472881375002); dashes allowed (047-288)", "schema": {"type": "string"}, "example": "047288"},
+          {"name": "position", "in": "query", "required": false, "description": "Only one position's forms: PRES (34), MNA (35), MCA (36), GOV (37), SEN (38), CWMNA (39)", "schema": {"enum": ["pres", "mna", "mca", "gov", "sen", "cwmna", "PRES", "MNA", "MCA", "GOV", "SEN", "CWMNA"]}},
+          {"name": "series", "in": "query", "required": false, "description": "The form series: A (polling station), B (constituency, or ward for 36B, tallies), C (county, or national for 34C, tallies). A unless given.", "schema": {"enum": ["A", "B", "C", "a", "b", "c"]}},
+          {"name": "date", "in": "query", "required": false, "description": "Only the contests held on one of the election's dates", "schema": {"type": "string", "format": "date"}, "example": "2022-08-09"},
+          {"name": "limit", "in": "query", "required": false, "description": "Children and forms listed at most", "schema": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 100}},
+          {"name": "offset", "in": "query", "required": false, "description": "Children and forms skipped", "schema": {"type": "integer", "minimum": 0, "maximum": 100000, "default": 0}}],
+        "responses": {"200": {"description": "The area", "headers": {"ETag": {"schema": {"type": "string"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LibraryArea"}}}}, "304": {"description": "Not modified (If-None-Match)"}, "400": {"$ref": "#/components/responses/Problem"}, "404": {"$ref": "#/components/responses/Problem"}, "429": {"$ref": "#/components/responses/TooManyRequests"}}}
     },
     "/v1/library/{id}": {
       "parameters": [{"$ref": "#/components/parameters/Id"}],
@@ -322,6 +373,22 @@
         "parameters": [{"name": "reason", "in": "query", "required": false, "schema": {"type": "string", "maxLength": 500}}],
         "responses": {"200": {"description": "Taken down", "content": {"application/json": {"schema": {"type": "object", "properties": {"id": {"type": "string"}, "object": {"const": "library_document"}, "deleted": {"const": true}}}}}},
           "404": {"$ref": "#/components/responses/Problem"}}}
+    },
+    "/v1/admin/library/elections/{election}": {
+      "parameters": [{"name": "election", "in": "path", "required": true, "description": "The election's id: a lowercase letter, then lowercase letters, digits and dashes (2 to 48 in all)", "schema": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,47}$"}, "example": "ge-2022"}],
+      "put": {"tags": ["admin"], "summary": "Add or replace an election of the library (JSON, or CSV of its contests)", "operationId": "adminPutLibraryElection", "security": [{"adminToken": []}],
+        "description": "Its name, kind (general or by-election), whether it is the default (the library's home), and the positions it contests on which dates in which areas. The library's documents are reassigned to the elections that claim them. See API.md for both formats.",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LibraryElectionRequest"}}, "text/csv": {"schema": {"type": "string"}, "example": "name,kind,position,date,area,default\nGeneral Election 2022,general,PRES,2022-08-09,,true\nGeneral Election 2022,general,GOV,2022-08-29,001,true\n"}}},
+        "responses": {"200": {"description": "Saved, with what it expects and has", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LibraryElection"}}}}, "401": {"$ref": "#/components/responses/Problem"}, "413": {"$ref": "#/components/responses/Problem"}, "415": {"$ref": "#/components/responses/Problem"}, "422": {"$ref": "#/components/responses/Problem"}}},
+      "delete": {"tags": ["admin"], "summary": "Delete an election of the library, with its register (its documents go to another election, or their year's)", "operationId": "adminDeleteLibraryElection", "security": [{"adminToken": []}],
+        "responses": {"200": {"description": "Deleted", "content": {"application/json": {"schema": {"type": "object", "properties": {"id": {"type": "string"}, "object": {"const": "library_election"}, "deleted": {"const": true}}}}}}, "401": {"$ref": "#/components/responses/Problem"}, "404": {"$ref": "#/components/responses/Problem"}}}
+    },
+    "/v1/admin/library/elections/{election}/register": {
+      "parameters": [{"name": "election", "in": "path", "required": true, "description": "The election's id: a lowercase letter, then lowercase letters, digits and dashes (2 to 48 in all)", "schema": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,47}$"}, "example": "ge-2022"}],
+      "put": {"tags": ["admin"], "summary": "Replace an election's register of polling stations (CSV or JSON)", "operationId": "adminPutLibraryRegister", "security": [{"adminToken": []}],
+        "description": "One row per polling station (stream): its 15-digit code, or its five codes, and the names of its county, constituency, ward, centre and station. From it the library knows every form the election should have, so each area says Reported X of Y and a centre lists the stations still Pending. At most 200,000 stations and 64 MiB. See API.md for the columns.",
+        "requestBody": {"required": true, "content": {"text/csv": {"schema": {"type": "string"}, "example": "county_code,county_name,constituency_code,constituency_name,ward_code,ward_name,centre_code,centre_name,stream_code,registered_voters\n047,NAIROBI CITY,288,STAREHE,1375,NAIROBI CENTRAL,002,ST PETERS PRIMARY SCHOOL,01,612\n"}, "application/json": {"schema": {"oneOf": [{"type": "array", "items": {"$ref": "#/components/schemas/LibraryStation"}}, {"type": "object", "properties": {"stations": {"type": "array", "items": {"$ref": "#/components/schemas/LibraryStation"}}}, "required": ["stations"]}]}}}},
+        "responses": {"200": {"description": "Loaded", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LibraryRegister"}}}}, "401": {"$ref": "#/components/responses/Problem"}, "404": {"$ref": "#/components/responses/Problem"}, "413": {"$ref": "#/components/responses/Problem"}, "415": {"$ref": "#/components/responses/Problem"}, "422": {"$ref": "#/components/responses/Problem"}}}
     }
   },
   "webhooks": {
@@ -478,14 +545,28 @@
           "masked": {"type": "object", "description": "Fields masked in the PDF, by kind: signature, id, phone, comment, block (a whole block blacked out), other", "additionalProperties": {"type": "integer"}},
           "pages": {"type": "integer"}, "pages_shown": {"enum": ["original", "redacted"]},
           "views": {"type": "integer"}, "downloads": {"type": "integer"}, "published_at": {"type": "string", "format": "date-time"},
-          "links": {"type": "object", "properties": {"reader": {"type": "string"}, "download": {"type": "string"}, "manifest": {"type": "string"}, "pages": {"type": "array", "items": {"type": "string"}}}}}},
+          "position": {"type": ["string", "null"], "description": "PRES, MNA, MCA, GOV, SEN or CWMNA"},
+          "series": {"type": ["string", "null"], "enum": ["A", "B", "C", null]},
+          "area_code": {"type": ["string", "null"], "description": "The station's 15-digit code (series A), or the tallied area's"},
+          "centre": {"type": ["string", "null"]},
+          "stream": {"type": ["string", "null"]},
+          "portal_name": {"type": ["string", "null"], "example": "F35A-001-001-0001-001-02"},
+          "election_id": {"type": ["string", "null"]},
+          "election_date": {"type": ["string", "null"], "format": "date"},
+          "links": {"type": "object", "properties": {"reader": {"type": "string"}, "download": {"type": "string"}, "manifest": {"type": "string"}, "pages": {"type": "array", "items": {"type": "string"}}, "area": {"type": ["string", "null"], "description": "The page of its polling centre (or tallied area)"}}}}},
       "LibraryList": {"type": "object", "properties": {
           "object": {"const": "list"}, "data": {"type": "array", "items": {"$ref": "#/components/schemas/LibraryDocument"}},
           "total": {"type": "integer"}, "has_more": {"type": "boolean"}, "next_offset": {"type": ["integer", "null"]},
           "facets": {"type": "object", "description": "How many matching forms each form, county and year has (each ignoring its own filter)",
             "properties": {"form": {"type": "array", "items": {"type": "object", "properties": {"value": {"type": "string"}, "count": {"type": "integer"}}}},
                            "county": {"type": "array", "items": {"type": "object", "properties": {"value": {"type": "string"}, "name": {"type": ["string", "null"]}, "count": {"type": "integer"}}}},
-                           "year": {"type": "array", "items": {"type": "object", "properties": {"value": {"type": "string"}, "count": {"type": "integer"}}}}}}}}
+                           "year": {"type": "array", "items": {"type": "object", "properties": {"value": {"type": "string"}, "count": {"type": "integer"}}}}}}}},
+      "LibraryElection": {"type": "object", "properties": {"id": {"type": "string"}, "object": {"const": "library_election"}, "name": {"type": "string"}, "kind": {"enum": ["general", "by-election", "other"], "description": "other: the forms of a year no loaded election claims"}, "default": {"type": "boolean"}, "dates": {"type": "array", "items": {"type": "string", "format": "date"}}, "positions": {"type": "array", "items": {"type": "string"}}, "contests": {"type": "array", "items": {"type": "object", "properties": {"position": {"enum": ["PRES", "MNA", "MCA", "GOV", "SEN", "CWMNA"]}, "date": {"type": "string", "format": "date"}, "areas": {"type": "array", "items": {"type": "string"}, "description": "Area codes (county 047, constituency 047288, ward 0472881375); empty for everywhere"}}}}, "register": {"type": "object", "properties": {"stations": {"type": "integer"}}}, "expected_forms": {"type": "object", "description": "(when saved) forms expected by series", "additionalProperties": {"type": "integer"}}, "reported_forms": {"type": "integer", "description": "(when saved)"}, "documents": {"type": "integer", "description": "(when saved)"}, "links": {"type": "object", "properties": {"html": {"type": "string"}, "areas": {"type": "string"}}}}},
+      "LibraryElectionRequest": {"type": "object", "required": ["name", "kind"], "additionalProperties": false, "properties": {"name": {"type": "string", "maxLength": 200}, "kind": {"enum": ["general", "by-election"]}, "default": {"type": "boolean"}, "date": {"type": "string", "format": "date", "description": "With positions: every one contested on this date"}, "positions": {"type": "array", "items": {"type": "string"}}, "areas": {"type": "array", "items": {"type": "string"}, "description": "With date and positions: where (a by-election's areas)"}, "contests": {"type": "array", "items": {"type": "object", "properties": {"position": {"enum": ["PRES", "MNA", "MCA", "GOV", "SEN", "CWMNA"]}, "date": {"type": "string", "format": "date"}, "areas": {"type": "array", "items": {"type": "string"}, "description": "Area codes (county 047, constituency 047288, ward 0472881375); empty for everywhere"}}}, "description": "Contests besides (or instead of) date and positions: a postponed one, or each by-election"}}},
+      "LibraryStation": {"type": "object", "properties": {"station_code": {"type": "string", "pattern": "^[0-9]{15}$"}, "county_code": {"type": "string"}, "constituency_code": {"type": "string"}, "ward_code": {"type": "string"}, "centre_code": {"type": "string"}, "stream_code": {"type": "string"}, "county_name": {"type": "string"}, "constituency_name": {"type": "string"}, "ward_name": {"type": "string"}, "centre_name": {"type": "string"}, "station_name": {"type": "string"}, "registered_voters": {"type": "integer"}}, "description": "station_code, or the five codes"},
+      "LibraryRegister": {"allOf": [{"$ref": "#/components/schemas/LibraryElection"}, {"type": "object", "properties": {"object": {"const": "library_register"}, "areas": {"type": "object", "properties": {"counties": {"type": "integer"}, "constituencies": {"type": "integer"}, "wards": {"type": "integer"}, "centres": {"type": "integer"}}}, "name_conflicts": {"type": "array", "items": {"type": "string"}, "description": "Areas given two names (the first is kept)"}}}]},
+      "LibraryCount": {"type": "object", "properties": {"reported": {"type": "integer"}, "expected": {"type": ["integer", "null"]}, "other": {"type": "integer"}, "percent": {"type": ["number", "null"]}}},
+      "LibraryArea": {"type": "object", "properties": {"object": {"const": "library_area"}, "election": {"$ref": "#/components/schemas/LibraryElection"}, "area": {"type": "object", "properties": {"code": {"type": "string"}, "level": {"enum": ["national", "county", "constituency", "ward", "centre"]}, "name": {"type": "string"}, "stations": {"type": ["integer", "null"]}, "links": {"type": "object"}}}, "breadcrumb": {"type": "array", "items": {"type": "object", "properties": {"code": {"type": "string"}, "level": {"type": "string"}, "name": {"type": "string"}}}}, "filters": {"type": "object", "properties": {"position": {"type": ["string", "null"]}, "series": {"enum": ["A", "B", "C"]}, "date": {"type": ["string", "null"]}}}, "register": {"type": "boolean"}, "totals": {"$ref": "#/components/schemas/LibraryCount"}, "by_position": {"type": "array", "items": {"allOf": [{"$ref": "#/components/schemas/LibraryCount"}, {"type": "object", "properties": {"position": {"type": "string"}}}]}}, "children": {"type": "array", "items": {"allOf": [{"$ref": "#/components/schemas/LibraryCount"}, {"type": "object", "properties": {"code": {"type": "string"}, "name": {"type": "string"}, "level": {"type": "string"}, "links": {"type": "object"}}}]}}, "children_total": {"type": "integer"}, "forms": {"type": "array", "items": {"type": "object", "properties": {"area_code": {"type": "string"}, "name": {"type": "string"}, "position": {"type": ["string", "null"]}, "date": {"type": ["string", "null"]}, "status": {"enum": ["reported", "pending"]}, "expected": {"type": "boolean"}, "document": {"type": ["object", "null"], "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "form": {"type": ["string", "null"]}, "bytes": {"type": "integer"}, "links": {"type": "object"}}}}}}, "forms_total": {"type": "integer"}, "unplaced": {"type": "integer", "description": "(Kenya) documents of the election with no form number or no code"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}}
     }
   }
 }
