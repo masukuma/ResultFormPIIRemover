@@ -214,7 +214,16 @@ def synthetic_scores(gold_ds, student_lines, teacher_ds, t0_manifests, threshold
         "page_class_and_turn": {"student": {k: acc(v) for k, v in m1["student"].items()},
                                 "teacher": {k: acc(v) for k, v in m1["teacher"].items()}},
         "collateral": coll,
+        # the real corpus is Form 34A: the same, on the synthetic gold set's Form 34A pages
+        "form34a": {"pages": len(only34a(pairs_s_all)), "teacher_published": len(only34a(pairs_t0)),
+                    "fields_teacher_on_its_published_pages": tally(only34a(pairs_t0), FIELDS),
+                    "fields_student_on_the_same_pages": tally(only34a(pairs_s_pub), FIELDS),
+                    "fields_student_on_every_page": tally(only34a(pairs_s_all), FIELDS)},
     }
+
+
+def only34a(pairs):
+    return [p for p in pairs if p[0]["page"].get("template") == "form34a_2022"]
 
 
 def reference_scores(gold, student_lines, thresholds):
