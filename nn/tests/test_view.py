@@ -96,3 +96,27 @@ class ViewerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ViewerFlagsTest(unittest.TestCase):
+    def test_a_rounds_flags_are_shown_read_only(self):
+        with TempDir() as d:
+            ds = fake_dataset(os.path.join(d, "t"), "teacher", [("p1", {"held": False}, []), ("p2", {"held": False}, [])])
+            rep = os.path.join(d, "disagreements.jsonl")
+            with open(rep, "w") as f:
+                f.write(json.dumps({"page": "t:p1", "kind": 1, "type": "possible_leak", "cls": "id_number", "settled": False, "student_box": [1, 2, 9, 8]}) + "\n")
+                f.write(json.dumps({"page": "t:p2", "kind": 4, "type": "extent", "settled": True, "rule": "extent", "teacher_box": [1, 2, 3, 4]}) + "\n")
+            pages = view.Pages.from_dataset(ds).with_report(rep)
+            s = {p["id"]: p["flags"] for p in pages.summary()}
+            self.assertEqual(s, {"p1": 1, "p2": 0})  # settled ones are not flags
+            srv = view.serve(pages, port=0)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+                c.request("GET", "/api/page/0/labels")
+                lab = json.loads(c.getresponse().read())
+                c.close()
+                self.assertEqual(lab["flags"], [{"kind": "kind 1", "note": "possible_leak id_number", "box": [1, 2, 9, 8]}])
+            finally:
+                srv.shutdown()
+                srv.server_close()

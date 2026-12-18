@@ -1,0 +1,36 @@
+{
+ "model": "M2",
+ "about": "Round 0 (student S_0): M2 at reduced size (768 px long side, not 1,280), trained on the CPU from scratch on the teacher's pages and synthetic pages, upright",
+ "seed": 30302,
+ "threads": 4,
+ "side": 768,
+ "canvas": [
+  768,
+  576
+ ],
+ "widths": [
+  16,
+  32,
+  48,
+  96,
+  128
+ ],
+ "blocks": [
+  0,
+  0,
+  1,
+  2,
+  2
+ ],
+ "fpn": 32,
+ "head": 32,
+ "batch": 8,
+ "epochs": 10,
+ "minutes": 130,
+ "lr": 0.002,
+ "weight_decay": 0.0005,
+ "warmup": 200,
+ "box_weight": 5.0,
+ "iou": 0.3,
+ "max_val": 400
+}
