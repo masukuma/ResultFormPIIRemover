@@ -93,7 +93,7 @@ differs from the quote adds no credits (API.md).
 ## The margin
 
 The measured cost of the most involved path one form can take (below) is
-$0.003247: $0.35 a form is about 108 times that. An ordinary published
+$0.003248: $0.35 a form is about 108 times that. An ordinary published
 form cost $0.0010, about a 350th of the price. The cost counts only server
 time and model calls; storage, bandwidth, support, VAT administration and
 the operator's time come out of the difference. The card fee covers the
@@ -153,10 +153,10 @@ CPU time is the job's and its child processes', taken from `getrusage` on a
 
 | Item | Rate | Cost |
 |---|---|---|
-| Server time: 74.1 CPU-seconds | $0.05985 per vCPU-hour (AWS `c7i.xlarge`, Africa (Cape Town), $0.2394/hour for 4 vCPU, on demand) | $0.001231 |
+| Server time: 74.1 CPU-seconds | $0.05985 per vCPU-hour (AWS `c7i.xlarge`, Africa (Cape Town), $0.2394/hour for 4 vCPU, on demand) | $0.001232 |
 | `gemma4:31b` (vision) | $0.14 input, $0.40 output per million tokens | $0.001040 |
 | `gpt-oss:120b` (orchestrator) | $0.15 input, $0.60 output per million tokens | $0.000977 |
-| **Total** | | **$0.003247** |
+| **Total** (exact sum $0.0032483; the rows are rounded) | | **$0.003248** |
 
 Most forms cost far less: an ordinary published form, reviewed and
 released in a job of its own, cost $0.0010 (15.5 CPU-seconds and the four

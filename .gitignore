@@ -11,8 +11,21 @@ demo/
 realdata/
 *.zip
 *.PDF
+*.pdf
+*.jpg
+*.png
 review*/
 _rerun/
+staging/
+quarantine/
+data/
+transfers.jsonl
+
+# keys, credentials and controller records
+keys/
+*.pem
+.env
+controller.json
 
 # Rust build output
 rust/target/
@@ -24,3 +37,11 @@ dist/
 # datasets and the gold set of the local networks (nn/README.md): never commit
 nn/data/
 gold/
+
+# committed assets the patterns above would otherwise catch: template
+# reference images (README, "Adding a form type"), the API's and the
+# viewer's static files, and the network stems
+!templates/*/reference.png
+!api/static/**
+!nn/rfpii_nn/static/**
+!nn/stems/**
