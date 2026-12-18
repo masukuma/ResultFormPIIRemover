@@ -170,8 +170,9 @@ image:
 
 Try a tampered file. Change one number in the votes table of the published
 image (even one coefficient of one block), re-save it, and run `rfpii verify`.
-It fails four separate checks. The test suite does this automatically
-(`rust/tests/e2e.rs`).
+It fails, and the report names each check that broke, among them that a
+block other than the black ones changed. The test suite does this
+automatically (`rust/tests/e2e.rs`, `altered_result_is_detected`).
 
 ## What the check does not prove
 
