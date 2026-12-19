@@ -105,6 +105,8 @@ pub struct Job {
     pub cloud: Vec<Value>,
     pub stopped: Option<String>,
     pub batch_root: Option<String>,
+    /// stage C: the local reviewer, when the job file asks for it
+    pub local: Option<std::sync::Arc<crate::nn::Checked>>,
 }
 
 /// The folders a job fills (HARNESS.md §1).
@@ -214,6 +216,12 @@ impl Job {
             f.extend(["--kenya-host".into(), h.clone()]);
         }
         f.extend(self.policy.flags());
+        if let Some(n) = self.spec.networks.as_ref().filter(|n| n.second_opinion) {
+            f.extend(["--nn-stage-b".into(), p(&n.models)]);
+            if n.unpromoted {
+                f.push("--nn-unpromoted".into());
+            }
+        }
         if let Some(s) = spots {
             f.extend(["--spot-masks".into(), p(s)]);
         }
@@ -296,7 +304,7 @@ impl Job {
     /// box). Units already reviewed are not sent again, unless `again`.
     /// Without a vision model nothing is reviewed, and the report says so.
     pub(super) fn review(&mut self, phase: &str, units: &[Unit], why: &str, again: bool) -> Result<()> {
-        if !self.models.as_ref().is_some_and(|m| m.has_vision()) {
+        if self.local.is_none() && !self.models.as_ref().is_some_and(|m| m.has_vision()) {
             if !units.is_empty() {
                 self.journal.decision(phase, "not reviewed", json!(["no vision model in the job"]), json!({"documents": units.len(), "would_be": why}))?;
             }
@@ -315,6 +323,9 @@ impl Job {
     fn review_one(&mut self, phase: &str, u: &Unit, why: &str, ms: &crate::masking::MaskSettings) -> Result<()> {
         let manifest = u.at(&self.staging(), ".manifest.json");
         let pages = crate::manifest::read_json(&manifest)?["pages"].as_array().map(|a| a.len()).unwrap_or(1);
+        if let Some(c) = self.local.clone() {
+            return self.review_local(phase, u, why, &manifest, pages, &c);
+        }
         for k in 1..=pages {
             let v = view::crop(&view::CropArgs { manifest: &manifest, region: Region::Declaration, page: k, templates: &self.templates, max_side: 1800,
                                                  pubkey: Some(&self.pubkey), within: Some(&self.staging()), format: "jpg" })?;
@@ -330,6 +341,35 @@ impl Job {
             for (label, rect, detail) in found {
                 let id = self.journal.decision(phase, "finding", json!([format!("the checker confirmed a {} still showing", label)]), json!({"document": u.name(), "page": at, "label": label, "box": rect, "crop_sha256": sha}))?;
                 self.check(u).findings.push(json!({"id": id, "label": label, "page": at, "box": rect, "crop_sha256": sha, "model": model, "detail": detail, "fixed": false}));
+            }
+        }
+        self.check(u).reviewed = Some(why.to_string());
+        Ok(())
+    }
+
+    /// The local review of `u` (stage C): each page as published and
+    /// verified, whole, read by M1 and M2 and each field checked by R1, on
+    /// this machine; finds from the declaration down count, as the vision
+    /// review looks there. Nothing is sent anywhere, so nothing is spent.
+    fn review_local(&mut self, phase: &str, u: &Unit, why: &str, manifest: &Path, pages: usize, c: &crate::nn::Checked) -> Result<()> {
+        let m = crate::manifest::read_json(manifest)?;
+        for k in 1..=pages {
+            let v = view::crop(&view::CropArgs { manifest, region: Region::Page, page: k, templates: &self.templates, max_side: i32::MAX,
+                                                 pubkey: Some(&self.pubkey), within: Some(&self.staging()), format: "jpg" })?;
+            let (w, h) = (opencv::prelude::MatTraitConst::cols(&v.image), opencv::prelude::MatTraitConst::rows(&v.image));
+            let area = view::region_rect(Region::Declaration, &m["pages"][k - 1], &self.templates, w, h);
+            let at = u.page.unwrap_or(k);
+            let found: Vec<(String, Option<[f64; 4]>, Value)> = match crate::nn::review(c, &v.image) {
+                Ok(r) => {
+                    self.journal.write(phase, "tool", json!({"tool": "local review", "args": {"document": u.name(), "page": at}, "area": area, "reply": r.record}))?;
+                    r.found.iter().filter(|f| crate::nn::centre_in(&f.rect, area)).map(|f| (f.label.clone(), Some(v.to_page(f.rect)), json!("local reviewer"))).collect()
+                }
+                Err(e) => vec![("unreadable".to_string(), None, json!(format!("{:#}", e)))],
+            };
+            let model = json!(c.r1.as_ref().map(|r| format!("R1 {}", r.version())));
+            for (label, rect, detail) in found {
+                let id = self.journal.decision(phase, "finding", json!([format!("the local reviewer confirmed a {} still showing", label)]), json!({"document": u.name(), "page": at, "label": label, "box": rect, "image_sha256": v.sha256}))?;
+                self.check(u).findings.push(json!({"id": id, "label": label, "page": at, "box": rect, "crop_sha256": v.sha256, "model": model, "detail": detail, "fixed": false}));
             }
         }
         self.check(u).reviewed = Some(why.to_string());
@@ -490,7 +530,27 @@ impl Job {
         for g in &plan.groups {
             journal.decision("plan", if g.per_page { "page by page" } else { "whole files" }, json!([format!("{} {} documents", g.units.len(), g.kind)]), json!({"group": g.id}))?;
         }
-        Ok(Job { spec, dir, journal, exe: exe.to_path_buf(), controller, key, models, pubkey, templates, started, inventory: inv, policy, plan, checks: BTreeMap::new(), groups: BTreeMap::new(), held: vec![], cloud: vec![], stopped: None, batch_root: None })
+        let local = Self::networks(&spec, &journal)?;
+        Ok(Job { spec, dir, journal, exe: exe.to_path_buf(), controller, key, models, pubkey, templates, started, inventory: inv, policy, plan, checks: BTreeMap::new(), groups: BTreeMap::new(), held: vec![], cloud: vec![], stopped: None, batch_root: None, local })
+    }
+
+    /// The job's own networks (NEURAL.md §7), checked against the registry
+    /// before anything runs: stage B's models (its `redact` calls load them
+    /// again), and the local reviewer, loaded here.
+    fn networks(spec: &JobFile, journal: &Journal) -> Result<Option<std::sync::Arc<crate::nn::Checked>>> {
+        let Some(n) = &spec.networks else { return Ok(None) };
+        let reg = crate::nn::registry()?;
+        if n.second_opinion {
+            let c = crate::nn::check(&n.models, &reg, "B", false, n.unpromoted)?;
+            journal.decision("plan", "stage B", json!(["rfpii's own networks add masks where they find a field the pipeline left visible (the union of both)"]), c.record())?;
+        }
+        if !n.local_review {
+            return Ok(None);
+        }
+        let c = crate::nn::check(&n.models, &reg, "C", true, n.unpromoted)?;
+        crate::nn::with_nets(&c, |_| Ok(()))?;
+        journal.decision("plan", "stage C", json!(["the local reviewer reviews published pages in place of the vision model: nothing is sent abroad"]), c.record())?;
+        Ok(Some(std::sync::Arc::new(c)))
     }
 
     /// The policy (HARNESS.md §3): compiled by the orchestrator from the

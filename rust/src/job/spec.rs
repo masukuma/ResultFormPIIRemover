@@ -14,6 +14,7 @@
 //! held_pages: cloud             # or none (the default)
 //! models: {orchestrator: [gpt-oss:120b, kimi-k2.6], vision: [gemma4:31b]}
 //! budget: {model_requests: 20000, hours: 12}
+//! networks: {models: /opt/rfpii/nn, second_opinion: true, local_review: true}   # optional (NEURAL.md §7)
 //! ```
 
 use anyhow::{Context, Result};
@@ -91,6 +92,25 @@ pub struct Models {
     pub host: Option<String>,
 }
 
+/// rfpii's own networks (NEURAL.md §7), from a model folder whose files
+/// must match `nn/registry.json`: stage B (`second_opinion`) adds their
+/// masks to every `redact` call of the job; stage C (`local_review`)
+/// reviews published pages with the local reviewer in place of the vision
+/// model, so the review sends nothing abroad. Each is refused unless its
+/// models are registered at that stage or above, or `unpromoted` says the
+/// job only measures them.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Networks {
+    pub models: PathBuf,
+    #[serde(default)]
+    pub second_opinion: bool,
+    #[serde(default)]
+    pub local_review: bool,
+    #[serde(default)]
+    pub unpromoted: bool,
+}
+
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Budget {
@@ -128,6 +148,8 @@ pub struct JobFile {
     /// model hosts in Kenya: calls to them are not transfers abroad
     #[serde(default)]
     pub kenya_hosts: Vec<String>,
+    #[serde(default)]
+    pub networks: Option<Networks>,
 }
 
 impl JobFile {
@@ -149,6 +171,9 @@ impl JobFile {
         j.controller = abs(&j.controller);
         j.templates = abs(&j.templates);
         j.certificate = j.certificate.as_deref().map(abs);
+        if let Some(n) = j.networks.as_mut() {
+            n.models = abs(&n.models);
+        }
         Ok(j)
     }
 }
@@ -181,5 +206,12 @@ mod tests {
         // an empty model name is refused, not taken for the host's default
         std::fs::write(dir.join("empty.yaml"), "inputs: [in/]\noutputs: out\nsign_key: k\ncontroller: c\ntemplates: t\nmodels: {orchestrator: [''], vision: ['']}\n").unwrap();
         assert!(JobFile::load(&dir.join("empty.yaml")).unwrap_err().to_string().contains("empty model"));
+        // the networks: off unless asked, their folder beside the job file
+        assert!(j.networks.is_none());
+        std::fs::write(dir.join("nn.yaml"), "inputs: [in/]\noutputs: out\nsign_key: k\ncontroller: c\ntemplates: t\nnetworks: {models: nn, local_review: true}\n").unwrap();
+        let n = JobFile::load(&dir.join("nn.yaml")).unwrap().networks.unwrap();
+        assert!(n.models == dir.join("nn") && n.local_review && !n.second_opinion && !n.unpromoted);
+        std::fs::write(dir.join("nn2.yaml"), "inputs: [in/]\noutputs: out\nsign_key: k\ncontroller: c\ntemplates: t\nnetworks: {models: nn, stage: E}\n").unwrap();
+        assert!(JobFile::load(&dir.join("nn2.yaml")).is_err());
     }
 }

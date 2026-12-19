@@ -94,7 +94,7 @@ fn publish(job: &Job, u: &Unit) -> Result<String> {
     std::fs::copy(u.at(&job.staging(), ".pdf"), u.at(&public, ".pdf"))?;
     std::fs::copy(u.at(&job.staging(), ".manifest.json"), &target)?;
     if !entered {
-        mf::ledger_append(&ledger, &digest, m["source"]["sha256"].as_str().unwrap_or(""), m["output"]["pdf_sha256"].as_str().unwrap_or(""), &u.name())?;
+        mf::ledger_append_with(&ledger, &digest, m["source"]["sha256"].as_str().unwrap_or(""), m["output"]["pdf_sha256"].as_str().unwrap_or(""), &u.name(), crate::nn::ledger_record(&m))?;
     }
     Ok(digest)
 }

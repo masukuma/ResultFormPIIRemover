@@ -16,6 +16,7 @@ pub mod kiems;
 pub mod legal;
 pub mod learn;
 pub mod masking;
+pub mod nn;
 pub mod ocr;
 pub mod pdfsign;
 pub mod pipeline;

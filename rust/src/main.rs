@@ -333,6 +333,23 @@ struct RedactArgs {
     /// in the manifest (`spot_masks`) and replayed by `verify --rerun`
     #[arg(long)]
     spot_masks: Option<PathBuf>,
+    /// Stage B (NEURAL.md §7): rfpii's own networks, from this model folder
+    /// (m1.onnx and m2.onnx, each checked against nn/registry.json), add
+    /// masks where they find a field the pipeline left visible: the union of
+    /// both, never less, within §0's margin. Off by default; refused unless
+    /// the models are registered at stage B or above
+    #[arg(long)]
+    nn_stage_b: Option<PathBuf>,
+    /// Stage C: with --vlm-audit, the local reviewer (M1, M2 and R1 from
+    /// this model folder, checked against nn/registry.json) reviews each
+    /// page in place of the vision models: no model call, no transfer
+    /// abroad. Refused unless the models are registered at stage C or above
+    #[arg(long, requires = "vlm_audit")]
+    local_review: Option<PathBuf>,
+    /// Run models registered below the stage asked, to measure a version
+    /// before its gate promotes it; every manifest says so
+    #[arg(long)]
+    nn_unpromoted: bool,
     /// Seed (hex) for every document instead of a fresh random one: for
     /// reproducing a run, never for publishing
     #[arg(long, hide = true)]
@@ -574,6 +591,19 @@ fn cmd_redact(a: RedactArgs) -> Result<i32> {
     };
     mask.full_ids = a.full_ids;
     mask.full_phones = a.full_phones;
+    let nets = |dir: &Option<PathBuf>, stage: &str, reviewer: bool| -> Result<Option<std::sync::Arc<rfpii::nn::Checked>>> {
+        let Some(d) = dir else { return Ok(None) };
+        let c = rfpii::nn::check(d, &rfpii::nn::registry()?, stage, reviewer, a.nn_unpromoted)?;
+        // fail fast: the runtime and the models load
+        rfpii::nn::with_nets(&c, |_| Ok(()))?;
+        if c.unpromoted {
+            eprintln!("warning: {} runs models registered below stage {} (--nn-unpromoted): for measuring, and every manifest says so", d.display(), stage);
+        }
+        Ok(Some(std::sync::Arc::new(c)))
+    };
+    let nn_second_opinion = nets(&a.nn_stage_b, "B", false)?;
+    let local_review = nets(&a.local_review, "C", true)?;
+    let cloud_review = a.vlm_audit && local_review.is_none();
     let cfg = Config {
         templates: a.templates.clone().unwrap_or_default(),
         out: a.out.clone(),
@@ -584,7 +614,7 @@ fn cmd_redact(a: RedactArgs) -> Result<i32> {
         generic: !a.no_generic,
         vlm_audit: a.vlm_audit,
         vlm_fallback: a.vlm_fallback,
-        reviewer: if a.vlm_audit { Some(std::sync::Arc::new(reviewer(&a)?)) } else { None },
+        reviewer: if cloud_review { Some(std::sync::Arc::new(reviewer(&a)?)) } else { None },
         vlm_rescue: a.vlm_rescue,
         vlm_rounds: a.vlm_rounds,
         pdf_signer: pdf_signer(&a)?.map(std::sync::Arc::new),
@@ -601,13 +631,15 @@ fn cmd_redact(a: RedactArgs) -> Result<i32> {
             Some(p) => rfpii::process::read_spot_masks(p)?,
             None => vec![],
         },
+        nn_second_opinion,
+        local_review,
     };
     if a.vlm_rescue && !a.vlm_audit {
         anyhow::bail!("--vlm-rescue needs --vlm-audit: hiding a column whole is only safe when the review checks the result");
     }
     rfpii::vlm::set_concurrency(a.vlm_concurrency);
     // fail fast on a bad VLM configuration
-    let vlm = if a.vlm_audit || a.vlm_fallback { Some(Ollama::new(a.vlm.settings())?) } else { None };
+    let vlm = if cloud_review || a.vlm_fallback { Some(Ollama::new(a.vlm.settings())?) } else { None };
     let key = match &a.sign_key {
         Some(p) => Some(mf::load_private(p)?),
         None => {
@@ -697,7 +729,7 @@ fn cmd_redact(a: RedactArgs) -> Result<i32> {
                 std::fs::write(out_path(&a.out, &d.job.rel, d.job.page, ".manifest.json")?, pyjson::pretty(&m, 1, true))?;
                 let h = mf::digest(&m);
                 let name = d.job.name();
-                mf::ledger_append(&ledger, &h, m["source"]["sha256"].as_str().unwrap_or(""), m["output"]["pdf_sha256"].as_str().unwrap_or(""), &name)?;
+                mf::ledger_append_with(&ledger, &h, m["source"]["sha256"].as_str().unwrap_or(""), m["output"]["pdf_sha256"].as_str().unwrap_or(""), &name, rfpii::nn::ledger_record(&m))?;
                 batch.push(json!({"name": name, "manifest_sha256": h}));
                 n_ok += 1;
             }
