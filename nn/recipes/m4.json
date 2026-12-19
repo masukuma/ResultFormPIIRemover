@@ -1,0 +1,12 @@
+{
+ "model": "M4",
+ "seed": 7,
+ "width": 14,
+ "steps": 32000,
+ "batch": 32,
+ "lr": 0.003,
+ "cut_weight": 4.0,
+ "threads": 4,
+ "checkpoint_minutes": 10,
+ "notes": "M4 at milestone 5: slots only (inside a character, a cut between two), never a character's value; synthetic numbers exact, the teacher's own splits weighted 0.3"
+}

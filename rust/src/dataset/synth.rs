@@ -44,6 +44,10 @@ pub enum Profile {
     Clean,
     /// photos only
     Photo,
+    /// like the pages the pipeline holds: photos only, half of them
+    /// turned, most folded or blurred, the pen often faint (stage D's
+    /// synthetic test, milestone 5)
+    Held,
 }
 
 impl Profile {
@@ -52,7 +56,8 @@ impl Profile {
             "mixed" => Profile::Mixed,
             "clean" => Profile::Clean,
             "photo" => Profile::Photo,
-            _ => bail!("profile must be mixed, clean or photo"),
+            "held" => Profile::Held,
+            _ => bail!("profile must be mixed, clean, photo or held"),
         })
     }
     pub fn name(&self) -> &'static str {
@@ -60,6 +65,7 @@ impl Profile {
             Profile::Mixed => "mixed",
             Profile::Clean => "clean",
             Profile::Photo => "photo",
+            Profile::Held => "held",
         }
     }
 }
@@ -763,17 +769,42 @@ pub struct Drawn {
 fn choose_look(g: &mut Gen, profile: Profile) -> Look {
     let photo = match profile {
         Profile::Clean => false,
-        Profile::Photo => true,
+        Profile::Photo | Profile::Held => true,
         Profile::Mixed => g.p(0.4),
     };
     let clean = profile == Profile::Clean;
-    let quarter_turns = if clean || !g.p(0.12) { 0 } else { g.int(1, 3) as i32 };
-    let fold = (!clean && g.p(0.25)).then(|| {
+    let held = profile == Profile::Held;
+    let quarter_turns = if held {
+        if g.p(0.5) { g.int(1, 3) as i32 } else { 0 }
+    } else if clean || !g.p(0.12) {
+        0
+    } else {
+        g.int(1, 3) as i32
+    };
+    let fold = (!clean && g.p(if held { 0.6 } else { 0.25 })).then(|| {
         let horizontal = g.p(0.7);
         let ang = if horizontal { g.u(-0.08, 0.08) } else { std::f64::consts::FRAC_PI_2 + g.u(-0.08, 0.08) };
         [g.u(0.3, 0.7), g.u(0.3, 0.7), ang, g.u(0.03, 0.12), g.u(0.01, 0.05)]
     });
     let bg = if photo { [g.int(30, 120) as u8, g.int(40, 110) as u8, g.int(50, 130) as u8] } else { [235, 235, 235] };
+    if held {
+        return Look {
+            photo,
+            angle: g.u(-5.0, 5.0),
+            persp: g.u(0.01, 0.07),
+            scale: g.u(0.7, 1.0),
+            margin: g.u(0.02, 0.08),
+            quarter_turns,
+            blur: if g.p(0.7) { g.u(0.6, 1.8) } else { 0.0 },
+            noise: g.u(2.0, 7.0),
+            quality: g.int(55, 90) as i32,
+            fold,
+            light: [g.u(0.0, std::f64::consts::TAU), g.u(0.6, 0.85), g.u(0.9, 1.05)],
+            background: bg,
+            tint: [g.u(0.9, 1.0), g.u(0.93, 1.0), g.u(0.95, 1.0)],
+            pen_opacity: g.u(0.45, 0.85),
+        };
+    }
     Look {
         photo,
         angle: if photo { g.u(-4.0, 4.0) } else if clean { g.u(-1.0, 1.0) } else { g.u(-2.0, 2.0) },

@@ -469,6 +469,10 @@ pub fn verify(a: &VerifyArgs) -> Result<Report> {
             // the review's are: the networks are not run again
             nn_second_opinion: None,
             local_review: None,
+            // and stage D's reads (`nn_stage_d`)
+            nn_stage_d: None,
+            nn_stage_d_job_review: false,
+            nn_stage_d_all: false,
         };
         if let Some(o) = m.get("ocr") {
             let now = crate::ocr::info().map(|i| i["models"].clone()).unwrap_or(Value::Null);
@@ -490,4 +494,49 @@ pub fn verify(a: &VerifyArgs) -> Result<Report> {
         r.add(same, "re-running the recorded code, templates and seed reproduces the same output");
     }
     Ok(r)
+}
+
+/// `verify --reinfer DIR`: the networks a manifest records (stage D's: M1
+/// to M4, from DIR, which must hold the very files recorded) run again on
+/// the original's pages stage D read, and how close they come to the
+/// outputs recorded (`held::closeness`: M1's answer, M2's boxes by IoU,
+/// M4's slots, M3's tiles by hash). A check on the models, not on the
+/// form: the form's proof never depends on it. One line per page, each
+/// with its closeness as JSON.
+pub fn reinfer(m: &Value, original: &Path, dir: &Path) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    let recorded = &m["settings"]["nn_stage_d"];
+    if recorded.is_null() {
+        out.push("reinfer: no network read any page of this form (stage D was off)".into());
+        return Ok(out);
+    }
+    let c = crate::nn::check_with(dir, &crate::nn::registry()?, "A", false, true, true)?;
+    let now: Vec<Value> = c.record()["models"].as_array().cloned().unwrap_or_default();
+    let want: Vec<Value> = recorded["models"].as_array().cloned().unwrap_or_default();
+    let same = |v: &[Value]| -> Vec<(String, String)> {
+        let mut x: Vec<(String, String)> = v.iter().map(|e| (e["model"].as_str().unwrap_or("").to_string(), e["sha256"].as_str().unwrap_or("").to_string())).collect();
+        x.sort();
+        x
+    };
+    if same(&now) != same(&want) {
+        anyhow::bail!("{}: not the models this form's manifest records", dir.display());
+    }
+    let data = std::fs::read(original)?;
+    let page = m["source"]["page"].as_u64().map(|k| k as usize);
+    let src = original.to_string_lossy().into_owned();
+    let pages = match page {
+        None => io::source_pages(&src, Some(&data))?,
+        Some(k) => vec![io::source_page(&src, &data, k)?.0],
+    };
+    for (i, p) in m["pages"].as_array().into_iter().flatten().enumerate() {
+        let Some(rec) = p.get("nn_stage_d").and_then(|d| crate::held::HeldRead::from_value(&d["read"])) else { continue };
+        let Some(sp) = pages.get(i) else { continue };
+        let again = crate::held::read_held(&c, &sp.pixels)?.as_recorded();
+        let close = crate::held::closeness(&rec, &again);
+        out.push(format!("reinfer: page {}: stage D's networks run again {}: {}", page.unwrap_or(i + 1), if close["identical"] == true { "give the outputs recorded" } else { "differ from the outputs recorded" }, close));
+    }
+    if out.is_empty() {
+        out.push("reinfer: no page of this form was read by stage D".into());
+    }
+    Ok(out)
 }

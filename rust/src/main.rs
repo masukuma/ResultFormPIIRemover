@@ -346,6 +346,24 @@ struct RedactArgs {
     /// abroad. Refused unless the models are registered at stage C or above
     #[arg(long, requires = "vlm_audit")]
     local_review: Option<PathBuf>,
+    /// Stage D: a page the pipeline holds is read by rfpii's own networks
+    /// from this model folder (M1 to M4: m1.onnx, m2.onnx, m3.onnx,
+    /// m4.onnx, each checked against nn/registry.json), masked from what
+    /// they read, and published only through every gate; such a page is
+    /// always reviewed (--vlm-audit, the cloud's or --local-review), or it
+    /// stays held. Off by default; refused unless the models are registered
+    /// at stage D or above
+    #[arg(long)]
+    nn_stage_d: Option<PathBuf>,
+    /// With --nn-stage-d: the job reviews every page stage D publishes
+    /// before it is published (`held_pages: local`), so this run needs no
+    /// review of its own
+    #[arg(long, hide = true, requires = "nn_stage_d")]
+    nn_stage_d_job_review: bool,
+    /// With --nn-stage-d, for measuring it: every page is read by stage D,
+    /// as if the pipeline held it (the manifest says so)
+    #[arg(long, hide = true, requires = "nn_stage_d")]
+    nn_stage_d_all: bool,
     /// Run models registered below the stage asked, to measure a version
     /// before its gate promotes it; every manifest says so
     #[arg(long)]
@@ -400,6 +418,11 @@ struct VerifyCli {
     /// Also re-run the redaction from the manifest's seed
     #[arg(long, value_name = "TEMPLATES")]
     rerun: Option<PathBuf>,
+    /// Also run the networks the manifest records (stage D's, from this
+    /// model folder) again on the original, and say how close they come to
+    /// the outputs recorded: a check on the models, not on the form
+    #[arg(long, value_name = "MODELS", requires = "original")]
+    reinfer: Option<PathBuf>,
     /// Certificate (PEM or DER) the PDF's signer must chain to; for a
     /// self-signed certificate, the certificate itself
     #[arg(long)]
@@ -593,7 +616,7 @@ fn cmd_redact(a: RedactArgs) -> Result<i32> {
     mask.full_phones = a.full_phones;
     let nets = |dir: &Option<PathBuf>, stage: &str, reviewer: bool| -> Result<Option<std::sync::Arc<rfpii::nn::Checked>>> {
         let Some(d) = dir else { return Ok(None) };
-        let c = rfpii::nn::check(d, &rfpii::nn::registry()?, stage, reviewer, a.nn_unpromoted)?;
+        let c = rfpii::nn::check_with(d, &rfpii::nn::registry()?, stage, reviewer, stage == "D", a.nn_unpromoted)?;
         // fail fast: the runtime and the models load
         rfpii::nn::with_nets(&c, |_| Ok(()))?;
         if c.unpromoted {
@@ -603,6 +626,7 @@ fn cmd_redact(a: RedactArgs) -> Result<i32> {
     };
     let nn_second_opinion = nets(&a.nn_stage_b, "B", false)?;
     let local_review = nets(&a.local_review, "C", true)?;
+    let nn_stage_d = nets(&a.nn_stage_d, "D", false)?;
     let cloud_review = a.vlm_audit && local_review.is_none();
     let cfg = Config {
         templates: a.templates.clone().unwrap_or_default(),
@@ -633,6 +657,9 @@ fn cmd_redact(a: RedactArgs) -> Result<i32> {
         },
         nn_second_opinion,
         local_review,
+        nn_stage_d,
+        nn_stage_d_job_review: a.nn_stage_d_job_review,
+        nn_stage_d_all: a.nn_stage_d_all,
     };
     if a.vlm_rescue && !a.vlm_audit {
         anyhow::bail!("--vlm-rescue needs --vlm-audit: hiding a column whole is only safe when the review checks the result");
@@ -893,7 +920,7 @@ fn cmd_certgen(a: CertgenArgs) -> Result<i32> {
 }
 
 fn cmd_verify(a: VerifyCli) -> Result<i32> {
-    let rep = verify(&VerifyArgs {
+    let mut rep = verify(&VerifyArgs {
         redacted: &a.redacted,
         manifest: a.manifest.as_deref(),
         original: a.original.as_deref(),
@@ -903,6 +930,10 @@ fn cmd_verify(a: VerifyCli) -> Result<i32> {
         rerun_templates: a.rerun.as_deref(),
         trust: &a.trust,
     })?;
+    if let (Some(dir), Some(orig)) = (&a.reinfer, &a.original) {
+        let m = mf::read_json(&a.manifest.clone().unwrap_or_else(|| a.redacted.with_extension("manifest.json")))?;
+        rep.notes.extend(rfpii::verify::reinfer(&m, orig, dir)?);
+    }
     println!("{}", rep.text());
     Ok(if rep.ok() { 0 } else { 1 })
 }

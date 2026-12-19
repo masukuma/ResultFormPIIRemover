@@ -11,7 +11,7 @@
 //! controller: /keys/controller.json
 //! dpia: {reference: ODPC/DPIA/2026/14, submitted_on: 2026-08-01, status: submitted}
 //! templates: /opt/rfpii/templates
-//! held_pages: cloud             # or none (the default)
+//! held_pages: cloud             # or local (stage D: rfpii's own networks, with `networks`), or none (the default)
 //! models: {orchestrator: [gpt-oss:120b, kimi-k2.6], vision: [gemma4:31b]}
 //! budget: {model_requests: 20000, hours: 12}
 //! networks: {models: /opt/rfpii/nn, second_opinion: true, local_review: true}   # optional (NEURAL.md §7)
@@ -22,11 +22,16 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-/// Whether held pages may go to the vision model (HARNESS.md §4.7).
+/// Whether held pages may go to the vision model (HARNESS.md §4.7), or
+/// are read on this machine by rfpii's own networks (`local`: stage D of
+/// NEURAL.md §7, from the job's `networks` folder: every `redact` call
+/// reads the pages the pipeline holds, and each page it publishes so is
+/// always reviewed by the job, as a page located on the cloud is).
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum HeldPages {
     Cloud,
+    Local,
     #[default]
     None,
 }
@@ -35,6 +40,7 @@ impl HeldPages {
     pub fn name(self) -> &'static str {
         match self {
             HeldPages::Cloud => "cloud",
+            HeldPages::Local => "local",
             HeldPages::None => "none",
         }
     }
@@ -174,6 +180,9 @@ impl JobFile {
         if let Some(n) = j.networks.as_mut() {
             n.models = abs(&n.models);
         }
+        if j.held_pages == HeldPages::Local && j.networks.is_none() {
+            anyhow::bail!("{}: held_pages: local reads held pages with rfpii's own networks, and the job file names none (networks: {{models: FOLDER}})", path.display());
+        }
         Ok(j)
     }
 }
@@ -209,6 +218,10 @@ mod tests {
         // the networks: off unless asked, their folder beside the job file
         assert!(j.networks.is_none());
         std::fs::write(dir.join("nn.yaml"), "inputs: [in/]\noutputs: out\nsign_key: k\ncontroller: c\ntemplates: t\nnetworks: {models: nn, local_review: true}\n").unwrap();
+        std::fs::write(dir.join("local.yaml"), "inputs: [in/]\noutputs: out\nsign_key: k\ncontroller: c\ntemplates: t\nheld_pages: local\n").unwrap();
+        assert!(format!("{:#}", JobFile::load(&dir.join("local.yaml")).unwrap_err()).contains("names none"));
+        std::fs::write(dir.join("local2.yaml"), "inputs: [in/]\noutputs: out\nsign_key: k\ncontroller: c\ntemplates: t\nheld_pages: local\nnetworks: {models: nn}\n").unwrap();
+        assert_eq!(JobFile::load(&dir.join("local2.yaml")).unwrap().held_pages, HeldPages::Local);
         let n = JobFile::load(&dir.join("nn.yaml")).unwrap().networks.unwrap();
         assert!(n.models == dir.join("nn") && n.local_review && !n.second_opinion && !n.unpromoted);
         std::fs::write(dir.join("nn2.yaml"), "inputs: [in/]\noutputs: out\nsign_key: k\ncontroller: c\ntemplates: t\nnetworks: {models: nn, stage: E}\n").unwrap();

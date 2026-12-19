@@ -807,6 +807,110 @@ run (`apply`: `m2.pt`, the thresholds, a fresh ONNX export; M1 kept as it
 was), registered as S_k', measured as any version, and the next training
 round starts from it: the repair is kept if that round keeps the fix.
 
+## Milestone 5: M3, M4 and stage D (held pages read locally)
+
+NEURAL.md §11.5: M3, the ink segmenter (paper, print, pen, stamp per
+pixel), and M4, the character slots (how many characters a number has, and
+where each starts and ends; it never reads them), trained and wired into
+`rfpii`; stage D, the pages the template pipeline holds read by the
+networks on this machine and published only through every gate; the gate
+for D the owner set (degraded-copy tests, no person); §0's margin at stage
+B with agreed signatures exempt; and round 3. What it reached is in
+NEURAL.md §12 ("Milestone 5").
+
+| | |
+|---|---|
+| `rfpii_nn/m3.py` | M3: tiles (512 px, 64 px overlap, each pixel owned by one tile), the U-Net behind milestone 2's rule stem, training on synthetic truth and on real pages through the pipeline's masks, export, measures (`prepare`, `train`, `export`, `measure`) |
+| `rfpii_nn/m4.py` | M4: a 48 px strip around a number's box, a 1-D CNN of 7,380 weights giving per column "inside a character" and "a cut between two", decoded into slots; synthetic slots exact, real ones only through the teacher's own splits; measures against the manifest's rules (`phone_tail`, `full_ids`, `full_phones`) |
+| `rfpii_nn/m3wsp.py` | the weight-space tools over M3's head (44 weights, 4 biases) and a repair session with the local language model, as `m2wsp` |
+| `rust/src/nn.rs` | M3 and M4 through the registry route (`nn::check_with`, `m3.onnx`, `m4.onnx`), the tiles and the strip ported from Python, and §0's margin with agreed signatures exempt |
+| `rust/src/held.rs` | stage D: `read_held` (M1, M2, M4 on each number, M3 on the tiles around the fields) and `mask_held` (the stamp rule, the protected-region gate, the leak check, as on a page the templates read) |
+| `rfpii redact --nn-stage-d DIR` | stage D: each page the pipeline holds is read by the networks and masked from what they read; it publishes only through every gate and is always reviewed (`--vlm-audit` with a reviewer, or the job's review); off by default, refused below D unless `--nn-unpromoted`; the manifest records the read (`nn_stage_d`: M1's answer, M2's boxes, M4's slots, M3's tile hashes) and keeps M3's mask beside the review's files (it shows the writing: never published), the ledger the models |
+| job file `held_pages: local` with `networks: {models: DIR}` | the same in `rfpii job`: every redact call reads held pages with stage D; each page published so is re-run and reviewed in QA (by the cloud review, unless the local reviewer is at C) |
+| `rfpii verify --rerun`, `--reinfer DIR` | `--rerun` replays stage D's recorded read (no network runs); `--reinfer` runs the recorded models again and says how close they come (M1's answer, boxes matched and their IoU, slot counts and boundaries, M3's tile hashes) |
+| `rfpii dataset degrade` | degraded copies of a dataset's pages (turned, photographed, folded, blurred, faint), the teacher's masks and boxes moved through the same transform; `--manifests` gives the teacher's blacked blocks (a teacher dataset's own masks hold only the rules' ink) |
+| `rfpii dataset synth --profile held` | synthetic pages made to look held (always photographed, often turned and folded, faint pen) |
+| `rfpii_nn/stage_d.py` | stage D's gate: degraded copies scored block by block against the teacher, synthetic held-like pages' field recall, leaks planted on stage D's own output |
+| `rfpii_nn/promote.py --stage-d DIR [--report DIR]` | the gate for D beside B and C; `--report` reads another disagreement report (the margin's exemption re-run) |
+| `recipes/m3.json`, `m4.json`, `m2-r3.json` | M3's and M4's recipes; round 3's M2 (from S_2, with synthetic held-like pages) |
+
+### Step by step
+
+```sh
+# M3: full-size synthetic pages (exact ink layers), tiles, training, export, measures
+$B dataset synth --templates templates --out $W/synth-m3 --count 300 --seed 30000
+$R rfpii_nn.m3 prepare --synthetic $W/synth-m3 --teacher $W/teacher-a --teacher $W/teacher-b --manifests $W/run-a/public \
+    --manifests $W/run-b/public --templates templates --gold $W/gold --max-real 400 --per-page 8 --out $W/m3-tiles
+$R rfpii_nn.m3 train --tiles $W/m3-tiles --recipe nn/recipes/m3.json --out $W/m3
+$R rfpii_nn.m3 export --run $W/m3
+$R rfpii_nn.m3 measure --run $W/m3 --synthetic $W/gold/synthetic --teacher $W/teacher-a --teacher $W/teacher-b \
+    --manifests $W/run-a/public --manifests $W/run-b/public --templates templates --out $W/m3/measure.json
+# a repair of M3's head (§5): measured, not promoted before a round confirms it
+$R rfpii_nn.m3wsp prepare --run $W/m3 --tiles $W/m3-tiles --fault pen_on_rules --out $W/m3-repair
+$R rfpii_nn.m3wsp session --prep $W/m3-repair --model MODEL.gguf --out $W/m3-repair/session
+$R rfpii_nn.m3wsp apply --run $W/m3 --edit $W/m3-repair/session/answer.json --out $W/m3r
+
+# M4: strips (synthetic slots exact; real numbers through the teacher's splits), training, export, measures
+$R rfpii_nn.m4 prepare --synthetic $W/synth-train --synthetic $W/synth-m3 --teacher $W/teacher-a --teacher $W/teacher-b \
+    --gold $W/gold --out $W/m4-strips
+$R rfpii_nn.m4 train --strips $W/m4-strips --recipe nn/recipes/m4.json --out $W/m4
+$R rfpii_nn.m4 export --run $W/m4
+$R rfpii_nn.m4 measure --run $W/m4 --gold $W/gold --teacher-gold $W/t0-gold --teacher $W/teacher-a --teacher $W/teacher-b \
+    --manifests $W/run-a/public --manifests $W/run-b/public --out $W/m4/measure.json
+
+# round 3: synthetic held-like pages in the cache, M2 from S_2 (and from S_1, the repair's control), measured as any round
+$RFPII dataset synth --templates templates --out $W/synth-held --count 300 --seed 500000 --profile held --max-side 1280
+$R rfpii_nn.cache --dataset $W/synth-held --out $W/cache-h
+$R rfpii_nn.train m2 --cache $W/cache-a --cache $W/cache-b --cache $W/cache-s --cache $W/cache-h --gold $W/gold \
+    --recipe nn/recipes/m2-r3.json --init $W/s2 --out $W/s3
+$R rfpii_nn.disagree ... --models $W/s3 --previous $W/s2-margin/summary.json --out $W/s3/report
+
+# register M2, M3 and M4 (stage A), build rfpii with the registry, run stage D
+$R rfpii_nn.registry add --run $W/s3 --version S_3 --stage A --round 3 --where "HOST:$W" --ink $W/m3 --ink $W/m4
+(cd rust && CARGO_BUILD_JOBS=2 cargo build --release)
+rfpii redact $HELD --templates templates --out $OUT --review $REV --nn-stage-d $W/d-s3 --nn-unpromoted \
+    --vlm-audit --local-review $W/d-s3          # a folder with m1, m2, m3, m4 and r1.onnx
+rfpii verify $OUT/F.pdf --manifest $OUT/F.manifest.json --original $HELD/F.jpg --rerun templates --reinfer $W/d-s3
+
+# the gate for D (no person looks; register at D only if it passes)
+$RFPII dataset degrade --from $W/teacher-a --ids IDS.txt --out $W/degraded-0 --seed 7000000 \
+    --manifests $W/run-a/public --manifests $W/run-b/public
+rfpii redact $W/degraded-0/pages ... --nn-stage-d $W/d-s3 --nn-stage-d-all --full-ids --full-phones --vlm-audit --local-review $W/d-s3
+$R rfpii_nn.stage_d degraded $W/stage-d/degraded.json $W/degraded-0:$RUN0 [$W/degraded-1:$RUN1]
+$R rfpii_nn.stage_d synthetic $W/stage-d/synthetic.json $W/synth-held-gate:$RUNS
+$R rfpii_nn.stage_d plant $W/stage-d/plant.json $W/d-s3 degraded:$W/degraded-0:$RUN0 synthetic:$W/synth-held-gate:$RUNS
+$R rfpii_nn.promote --run $W/s3 --review $W/s3/review-test.json --stage-d $W/stage-d
+
+# golden vectors with M3's tiles and M4's strips (made with round 2's M2: d-s2 holds it with M3 and M4)
+$R rfpii_nn.golden --out nn/tests/fixtures/nn/golden.json --models $W/s2 --ink $W/d-s2
+RFPII_NN_MODELS=$W/d-s2 cargo test --release --test nn_golden
+```
+
+`--nn-stage-d-all` (hidden) reads every page with stage D, not only those
+the pipeline holds: the degraded-copy test reads its pages as held pages.
+
+### Stage D: what is masked
+
+M1 says what the page is; a page it doesn't read as a form, of a printing
+no template knows, of a printing with results regions on which M2 places
+none, or with fields on which M2 places none, stays held. Otherwise each
+signature M2 places is filled whole, grown over the pen ink M3 finds
+joined to it (touching the box or within a tenth of its height, looked
+for up to the box's height left and right and half of it above and below;
+plus 4 px, as the pipeline fills a signature); each number
+is cut into M4's slots and the manifest's rules choose the characters to
+hide (`masking::choose_hidden`, the same rules and seed as on a page the
+templates read), each hidden slot to the middle of the gap next to it; a
+number whose count of slots is not one the rules know (6 to 9 for an ID,
+9 to 11 for a phone number) is hidden whole. The stamps M2 places and
+those the pipeline's own rules find go through the stamp rule; no mask may
+touch a results region M2 places (or the page stays held); the leak check
+reads each number as masked on the page stood up, and a signature with
+pen ink of its own (M3's) still showing fails it, except on a stamp the
+stamp rule keeps clear (the pipeline's signature check leaves that ink out
+too). The review's finds are masked as on any page. A page stage D reads is
+not tried with the templates again on each review round.
+
 ## Personal data (NEURAL.md §10)
 
 Teacher datasets and the reference set are personal data: names, ID and

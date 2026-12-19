@@ -17,7 +17,7 @@ use super::journal::Journal;
 use super::models::Models;
 use super::plan::{Plan, Unit};
 use super::policy::{Note, Policy, Review};
-use super::spec::JobFile;
+use super::spec::{HeldPages, JobFile};
 use super::view::{self, Region};
 use super::{inventory, sample, stats};
 use crate::legal::Controller;
@@ -218,9 +218,14 @@ impl Job {
         f.extend(self.policy.flags());
         if let Some(n) = self.spec.networks.as_ref().filter(|n| n.second_opinion) {
             f.extend(["--nn-stage-b".into(), p(&n.models)]);
-            if n.unpromoted {
-                f.push("--nn-unpromoted".into());
-            }
+        }
+        // stage D: held pages read by the networks; the job reviews each
+        // page published so before it releases it (`qa`)
+        if let Some(n) = self.spec.networks.as_ref().filter(|_| self.spec.held_pages == HeldPages::Local) {
+            f.extend(["--nn-stage-d".into(), p(&n.models), "--nn-stage-d-job-review".into()]);
+        }
+        if self.spec.networks.as_ref().is_some_and(|n| n.unpromoted && (n.second_opinion || self.spec.held_pages == HeldPages::Local)) {
+            f.push("--nn-unpromoted".into());
         }
         if let Some(s) = spots {
             f.extend(["--spot-masks".into(), p(s)]);
@@ -290,11 +295,26 @@ impl Job {
 
     /// Every unit of `units` checked as QA checks (HARNESS.md §4.5):
     /// verified, the riskiest and a sample reviewed, and `rerun` re-run.
+    /// A page stage D read and published is always re-run and reviewed.
     fn qa(&mut self, phase: &str, units: &[Unit], rerun: &BTreeSet<String>) -> Result<()> {
+        let mut located = Vec::new();
         for u in units {
-            self.verify(phase, u, rerun.contains(&u.name()))?;
+            let d = self.read_by_stage_d(u);
+            if d {
+                self.check(u).located = true;
+                located.push(u.clone());
+            }
+            self.verify(phase, u, d || rerun.contains(&u.name()))?;
         }
-        Ok(())
+        self.review(phase, &located, "located", false)
+    }
+
+    /// Whether a page of a staged unit was read by stage D (its manifest
+    /// records `nn_stage_d`).
+    fn read_by_stage_d(&self, u: &Unit) -> bool {
+        crate::manifest::read_json(&u.at(&self.staging(), ".manifest.json"))
+            .map(|m| m["pages"].as_array().into_iter().flatten().any(|p| p.get("nn_stage_d").is_some()))
+            .unwrap_or(false)
     }
 
     /// The vision review of `units` (HARNESS.md §4.5): each page cropped
@@ -546,6 +566,10 @@ impl Job {
         if n.second_opinion {
             let c = crate::nn::check(&n.models, &reg, "B", false, n.unpromoted)?;
             journal.decision("plan", "stage B", json!(["rfpii's own networks add masks where they find a field the pipeline left visible (the union of both)"]), c.record())?;
+        }
+        if spec.held_pages == HeldPages::Local {
+            let c = crate::nn::check_with(&n.models, &reg, "D", false, true, n.unpromoted)?;
+            journal.decision("plan", "stage D", json!(["held pages are read by rfpii's own networks on this machine; a page published so is always reviewed"]), c.record())?;
         }
         if !n.local_review {
             return Ok(None);

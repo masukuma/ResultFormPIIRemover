@@ -14,10 +14,13 @@
 //! `rfpii dataset synth` writes synthetic forms with exact labels (`synth`),
 //! `rfpii dataset build` the teacher's labels from published manifests
 //! (`teacher`), `check` verifies a dataset and `stats` counts it; `ink`
-//! writes the pipeline's own ink masks of any pages (an ink set).
+//! writes the pipeline's own ink masks of any pages (an ink set);
+//! `degrade` degraded copies of a teacher dataset's pages, their masks and
+//! labels moved with them (stage D's gate).
 
 pub mod check;
 pub mod compare;
+pub mod degrade;
 pub mod draw;
 pub mod glyphs;
 pub mod ink;
