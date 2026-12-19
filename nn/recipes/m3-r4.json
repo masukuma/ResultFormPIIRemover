@@ -1,0 +1,20 @@
+{
+ "model": "M3",
+ "seed": 54,
+ "widths": [
+  8,
+  16,
+  24,
+  32,
+  48
+ ],
+ "steps": 900,
+ "batch": 8,
+ "crop": 384,
+ "lr": 0.0012,
+ "real_share": 0.5,
+ "real_weight": 0.5,
+ "threads": 4,
+ "checkpoint_minutes": 10,
+ "notes": "M3 round 4: from round 3's weights (S_3' with its repaired head, and S_3 as the control), on tiles where the ink under the teacher's signature masks is pen (print and pen trained apart there as on synthetic tiles), more real tiles and more synthetic full-size pages: the training round that confirms or rejects the repair"
+}

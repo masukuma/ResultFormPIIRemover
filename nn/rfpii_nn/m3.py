@@ -32,10 +32,15 @@ teacher published: the pipeline's own ink (the teacher dataset's mask:
 dark ink, coloured ink): rules (an opening of the dark ink by a line of a
 fortieth of the long side) and the dark ink on the template's print where
 the alignment puts it are print; the rest of the dark ink is pen; coloured
-ink is stamp ink. Approximate, and weighted less.
+ink is stamp ink. Approximate, and weighted less. Under the teacher's
+signature masks (a signature box it blacked, the blocks it blacked there:
+`SURE`, bit 8 of a real tile's labels; milestone 6) pen is pen: the ink
+under a mask the teacher put over a signature, less the template's print
+and the rules, is the signature's. There print and pen are trained apart
+as on synthetic pages, and measured (`signature_pen`).
 
     python3 -I nn/run.py rfpii_nn.m3 prepare --synthetic DS --teacher DS ... --manifests RUN/public ... --templates T --gold G --out TILES
-    python3 -I nn/run.py rfpii_nn.m3 train --tiles TILES --recipe nn/recipes/m3.json --out RUN
+    python3 -I nn/run.py rfpii_nn.m3 train --tiles TILES --recipe nn/recipes/m3.json --out RUN [--init RUN0]
     python3 -I nn/run.py rfpii_nn.m3 export --run RUN
     python3 -I nn/run.py rfpii_nn.m3 measure --run RUN --synthetic GOLD/synthetic --teacher DS ... --manifests ... --templates T --out RUN/m3-measure.json
 """
@@ -57,6 +62,7 @@ TILE = 512
 OVERLAP = 64
 CLASSES = ["paper", "print", "pen", "stamp"]
 BITS = {"print": 1, "pen": 2, "stamp": 4}
+SURE = 8  # a real tile's label bit: pen and print known here (under a signature mask the teacher blacked)
 THRESHOLD = 0.5
 HERE = os.path.dirname(os.path.abspath(__file__))
 HAND_STEM = os.path.join(os.path.dirname(HERE), "stems", "hand.npz")
@@ -237,10 +243,35 @@ def rule_lines(dark):
     return (hor | ver) > 0
 
 
-def real_bits(mask, mp, refs, w, h):
+def signature_region(labels, mp, w, h):
+    """Where the teacher masked a signature: each signature box it didn't
+    find empty, within the blocks it blacked (the manifest's grid), as a
+    boolean image."""
+    out = np.zeros((h, w), bool)
+    if not mp or not mp.get("blocks"):
+        return out
+    from .disagree import unpack
+    g = unpack(mp["blocks"])
+    px = np.kron(g, np.ones((8, 8), bool))[:h, :w]
+    if px.shape != (h, w):
+        q = np.zeros((h, w), bool)
+        q[: px.shape[0], : px.shape[1]] = px
+        px = q
+    for b in (labels or {}).get("boxes", []):
+        if b.get("class") != "signature" or b.get("empty") or b.get("mode") == "empty":
+            continue
+        x0, y0, x1, y1 = (int(round(v)) for v in b["box"])
+        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+        if x1 > x0 and y1 > y0:
+            out[y0:y1, x0:x1] |= px[y0:y1, x0:x1]
+    return out
+
+
+def real_bits(mask, mp, refs, w, h, labels=None):
     """Approximate M3 labels of a real page from the teacher's ink mask
     (bit 1 dark ink, 4 coloured ink) and its manifest: 1 print, 2 pen,
-    4 stamp."""
+    4 stamp; with the page's labels, `SURE` (8) under its signature masks,
+    where pen is the signature's ink (`signature_region`)."""
     dark = (mask & 1) > 0
     stamp = (mask & 4) > 0
     printed = np.zeros_like(dark)
@@ -254,6 +285,8 @@ def real_bits(mask, mp, refs, w, h):
     out[pr] |= 1
     out[dark & ~pr] |= 2
     out[stamp] |= 4
+    if labels is not None:
+        out[signature_region(labels, mp, w, h)] |= SURE
     return out
 
 
@@ -359,7 +392,7 @@ def prepare(synthetic, teacher, manifest_dirs, templates, gold, out, per_page=8,
                 if m is None or m.shape[:2] != rgb.shape[:2]:
                     continue
                 h, w = m.shape[:2]
-                tiles_of(split, rgb, real_bits(m, mp, refs, w, h), lab.get("boxes", []), "real", e["id"])
+                tiles_of(split, rgb, real_bits(m, mp, refs, w, h, lab), lab.get("boxes", []), "real", e["id"])
                 k += 1
     for s, (f, idx) in stores.items():
         f.close()
@@ -417,7 +450,7 @@ def batch(tiles_by_src, n, crop, rng, real_share, train=True):
         img, lab = img[y0:y0 + crop, x0:x0 + crop], lab[y0:y0 + crop, x0:x0 + crop]
         x = augment(img, rng) if train else img.astype(np.float32)
         xs.append(x.transpose(2, 0, 1))
-        t = np.stack([(lab & 7) == 0, (lab & 1) > 0, (lab & 2) > 0, (lab & 4) > 0]).astype(np.float32)
+        t = np.stack([(lab & 7) == 0, (lab & 1) > 0, (lab & 2) > 0, (lab & 4) > 0, (lab & SURE) > 0]).astype(np.float32)
         ys.append(t)
         ws.append(1.0 if s == "synthetic" else -1.0)
     return np.stack(xs).astype(np.float32), np.stack(ys), np.array(ws, np.float32)
@@ -430,8 +463,12 @@ def loss_of(torch, logits, y, src, real_weight):
     """Per-channel BCE (weighted), and soft Dice on pen and stamp. On real
     tiles (src < 0), print and pen are told apart only approximately: the
     BCE of print and pen there is replaced by that of "dark ink" (print or
-    pen) and weighted by `real_weight`."""
+    pen) and weighted by `real_weight`; under the teacher's signature masks
+    (`y`'s fifth channel, `SURE`, when given) print and pen count as on a
+    synthetic tile, and pen there counts in the Dice term too."""
     F = torch.nn.functional
+    sure = y[:, 4] if y.shape[1] > 4 else torch.zeros_like(y[:, 0])
+    y = y[:, :4]
     syn = (src > 0).float()[:, None, None, None]
     wch = torch.tensor(CHANNEL_W, dtype=logits.dtype)[None, :, None, None]
     bce = F.binary_cross_entropy_with_logits(logits, y, reduction="none") * wch
@@ -442,18 +479,19 @@ def loss_of(torch, logits, y, src, real_weight):
     dark_bce = -(dark_y * torch.log(dark_p) + (1 - dark_y) * torch.log(1 - dark_p))
     real_terms = bce[:, 0] + bce[:, 3] + 2.0 * dark_bce + 0.3 * (bce[:, 1] + bce[:, 2])
     syn_terms = bce.sum(1)
+    real_terms = sure * syn_terms + (1 - sure) * real_terms
     per_px = syn[:, 0] * syn_terms + (1 - syn[:, 0]) * real_weight * real_terms
     loss = per_px.mean()
     for c in (2, 3):
         pc, yc = p[:, c], y[:, c]
-        m = syn[:, 0] if c == 2 else torch.ones_like(syn[:, 0])
+        m = torch.maximum(syn[:, 0], sure) if c == 2 else torch.ones_like(syn[:, 0])
         inter = (pc * yc * m).sum()
         den = (pc * m).sum() + (yc * m).sum()
         loss = loss + 0.5 * (1 - (2 * inter + 1) / (den + 1))
     return loss
 
 
-def train(tiles_dir, recipe_path, out):
+def train(tiles_dir, recipe_path, out, init=None):
     from .train import Checkpoint, versions, commit, now, write_private
     torch = _torch()
     with open(recipe_path, encoding="utf-8") as f:
@@ -475,11 +513,19 @@ def train(tiles_dir, recipe_path, out):
     dl_sha = hashlib.sha256(data_text.encode()).hexdigest()
     write_private(os.path.join(out, "m3_data_list.txt"), data_text)
     model = build_m3(tuple(recipe.get("widths", (8, 16, 24, 32, 48))))
+    started = None
+    if init:
+        # the previous version's weights (NEURAL.md §6: S_k from S_(k-1); a
+        # repaired version's, to confirm or reject its repair, §5)
+        ck0 = torch.load(os.path.join(init, "m3.pt"), map_location="cpu", weights_only=False)
+        model.load_state_dict(ck0["state"])
+        with open(os.path.join(init, "m3.pt"), "rb") as f:
+            started = {"run": os.path.basename(os.path.normpath(init)), "file": "m3.pt", "sha256": hashlib.sha256(f.read()).hexdigest()}
     params = [p for n, p in model.named_parameters()]
     opt = torch.optim.AdamW(params, lr=recipe["lr"], weight_decay=1e-4)
     steps = recipe["steps"]
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=recipe["lr"], total_steps=steps, pct_start=0.05)
-    ck = Checkpoint(torch, os.path.join(out, "m3.ckpt"), recipe, dl_sha, recipe.get("checkpoint_minutes", 10))
+    ck = Checkpoint(torch, os.path.join(out, "m3.ckpt"), dict(recipe, init=started), dl_sha, recipe.get("checkpoint_minutes", 10))
     start, losses, spent = ck.load(model, opt, sched, rng)
     t0 = time.time()
     model.train()
@@ -503,21 +549,26 @@ def train(tiles_dir, recipe_path, out):
         for s, ids in vby_ids.items():
             tp = np.zeros(4)
             un = np.zeros(4)
+            sp = np.zeros(2)  # pen under the teacher's signature masks: intersection, union
             for i in ids[:200]:
                 img, lab, _ = va.get(i)
                 p = model(torch.from_numpy(img.astype(np.float32).transpose(2, 0, 1)[None].copy()))[0].numpy()
                 pb = p > THRESHOLD
                 tb = np.stack([(lab & 7) == 0, (lab & 1) > 0, (lab & 2) > 0, (lab & 4) > 0])
                 if s == "real":  # print or pen: dark ink
+                    sure = (lab & SURE) > 0
+                    sp += [(pb[2] & tb[2] & sure).sum(), ((pb[2] | tb[2]) & sure).sum()]
                     pb = np.stack([pb[0], pb[1] | pb[2], pb[1] | pb[2], pb[3]])
                     tb = np.stack([tb[0], tb[1] | tb[2], tb[1] | tb[2], tb[3]])
                 tp += (pb & tb).reshape(4, -1).sum(1)
                 un += (pb | tb).reshape(4, -1).sum(1)
             val[s] = {c: round(float(tp[k] / un[k]), 4) if un[k] else None for k, c in enumerate(CLASSES)}
+            if s == "real":
+                val[s]["signature_pen"] = round(float(sp[0] / sp[1]), 4) if sp[1] else None
     torch.save({"state": model.state_dict(), "recipe": recipe}, os.path.join(out, "m3.pt"))
     run_path = os.path.join(out, "run.json")
     run = json.load(open(run_path, encoding="utf-8")) if os.path.exists(run_path) else {}
-    run["m3"] = {"recipe": recipe, "commit": commit(), "versions": versions(), "data_list_sha256": dl_sha, "tiles": len(tr),
+    run["m3"] = {"recipe": recipe, "init": started, "commit": commit(), "versions": versions(), "data_list_sha256": dl_sha, "tiles": len(tr),
                  "tiles_by_source": {s: len(v) for s, v in by.items()}, "params": n_params(model), "steps": steps,
                  "seconds": round(seconds, 1), "finished": now(), "loss_last_100": float(np.mean(losses[-100:])), "val_iou": val}
     write_private(run_path, json.dumps(run, indent=1) + "\n")
@@ -682,7 +733,7 @@ def measure(run_dir, synthetic, teacher, manifest_dirs, templates, out, max_synt
     # real pages the teacher published, of held-out constituencies
     refs = references(templates, models.PRINTINGS)
     mans = manifests_by_source(manifest_dirs) if manifest_dirs else {}
-    rc = {k: Count() for k in ("dark", "stamp", "rules_as_print", "writing_as_pen")}
+    rc = {k: Count() for k in ("dark", "stamp", "rules_as_print", "writing_as_pen", "signature_pen", "signature_pen_pipeline")}
     rpages, rtimes = 0, []
     for d in teacher:
         ds = Dataset(d)
@@ -713,10 +764,18 @@ def measure(run_dir, synthetic, teacher, manifest_dirs, templates, out, max_synt
             rc["rules_as_print"].add(pp & rl, rl)
             wr = (rb & 2) > 0
             rc["writing_as_pen"].add(ppen, wr)
+            # under the teacher's signature masks: the ink there off the
+            # print and rules is the signature's (milestone 6)
+            sure = signature_region(lab, mp, w, h)
+            if sure.any():
+                rc["signature_pen"].add(ppen & sure, wr & sure)
+                rc["signature_pen_pipeline"].add(pipeline_dark(rgb) & sure, wr & sure)
     res["real"] = {"pages": rpages, **{k: v.out() for k, v in rc.items()},
                    "notes": "against the pipeline's own masks (approximate truth): dark = print or pen against dark_ink; stamp against "
                             "color_ink; rules_as_print: rule px marked print (recall); writing_as_pen: pen against dark ink off the "
-                            "template's print and rules"}
+                            "template's print and rules; signature_pen: the same under the teacher's signature masks (a signature "
+                            "box it blacked, within its blacked blocks), where that ink is the signature's; signature_pen_pipeline: "
+                            "the pipeline's dark ink there against the same (its print not told from pen)"}
     allt = times + rtimes
     res["time"] = {"pages": len(allt), "median_s_one_thread": round(float(np.median(allt)), 3) if allt else None,
                    "median_s_synthetic": round(float(np.median(times)), 3) if times else None,
@@ -742,6 +801,7 @@ def main(argv=None):
     t.add_argument("--tiles", required=True)
     t.add_argument("--recipe", required=True)
     t.add_argument("--out", required=True)
+    t.add_argument("--init", help="a run to start from (its m3.pt): the previous version, or a repaired one to confirm")
     e = sub.add_parser("export")
     e.add_argument("--run", required=True)
     m = sub.add_parser("measure")
@@ -759,7 +819,7 @@ def main(argv=None):
     if a.cmd == "prepare":
         r = prepare(a.synthetic, a.teacher, a.manifests, a.templates, a.gold, a.out, a.per_page, a.max_real)
     elif a.cmd == "train":
-        r = train(a.tiles, a.recipe, a.out)
+        r = train(a.tiles, a.recipe, a.out, a.init)
     elif a.cmd == "export":
         r = export(a.run)
     else:

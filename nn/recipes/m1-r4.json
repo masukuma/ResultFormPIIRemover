@@ -1,0 +1,13 @@
+{
+ "model": "M1",
+ "about": "Round 4 (student S_4): M1 started from S_1's weights, trained on round 3's pages (teacher samples A and B, synthetic pages, results pages, held-like pages), degraded copies of training constituencies' published pages (turned, photographed, folded, faint) and synthetic pages of the Form 34B printings it confused on the gold set (block C against results layout B, results layout C against results B); one county kept out (the shortcut test's)",
+ "seed": 30414,
+ "threads": 4,
+ "width": 0.75,
+ "bottleneck": 128,
+ "batch": 32,
+ "epochs": 6,
+ "lr": 0.0015,
+ "weight_decay": 0.01,
+ "warmup": 50
+}

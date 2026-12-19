@@ -1,0 +1,12 @@
+{
+ "model": "M4",
+ "seed": 74,
+ "width": 14,
+ "steps": 40000,
+ "batch": 32,
+ "lr": 0.002,
+ "cut_weight": 4.0,
+ "threads": 4,
+ "checkpoint_minutes": 10,
+ "notes": "M4 round 4: from S_3's weights, on more synthetic numbers (400 more full-size Form 34A pages) for more steps; slots only, never a character's value; synthetic exact, the teacher's own splits weighted 0.3"
+}

@@ -1,0 +1,37 @@
+{
+ "model": "M2",
+ "about": "Round 4 (student S_4): M2 at 1,280 px from round 3's version S_3, on round 3's pages and held-like pages, degraded copies of training constituencies' published pages (the teacher's boxes moved with them) and more held-like and Form 34B synthetic pages, for more steps: the round stage E reads with; one county kept out of training (the shortcut test's)",
+ "seed": 30444,
+ "threads": 4,
+ "side": 1280,
+ "canvas": [
+  1280,
+  960
+ ],
+ "widths": [
+  16,
+  32,
+  48,
+  96,
+  128
+ ],
+ "blocks": [
+  0,
+  0,
+  1,
+  2,
+  2
+ ],
+ "fpn": 32,
+ "head": 32,
+ "batch": 8,
+ "minutes": 120,
+ "lr": 0.0006,
+ "weight_decay": 0.0005,
+ "warmup": 100,
+ "box_weight": 5.0,
+ "iou": 0.3,
+ "max_val": 400,
+ "classes": 10,
+ "steps": 2400
+}

@@ -25,6 +25,13 @@ mask: the pen inside the comments box outside every labelled field,
 letters joined into words and lines), so that comment writing has a class
 of its own and is not read as a signature (milestone 4).
 
+A degraded set (`rfpii dataset degrade`: copies of a teacher dataset's
+pages turned, photographed, folded, blurred, faint, the teacher's boxes
+moved with them) is cached as teacher pages (`DegradedSet`): its boxes as
+moved, the classes the original's labels know, the original's split and
+split key, and how the copy stands from its moved zones (milestone 6:
+round 4 trains on degraded copies of training constituencies' pages).
+
 Real pages are personal data: the cache stays with the datasets, outside
 the repository, owner-only.
 """
@@ -144,6 +151,65 @@ def targets(labels, source_kind, mask=None):
     return m1, known, boxes, turn
 
 
+DEGRADED_SCHEMA = "rfpii/nn-degraded-set/1"
+
+
+class DegradedSet:
+    """A degraded set read as a teacher dataset: what `build` asks of one."""
+
+    kind = "teacher"
+
+    def __init__(self, path):
+        self.path = os.path.abspath(path)
+        with open(os.path.join(self.path, "dataset.json"), encoding="utf-8") as f:
+            self.meta = json.load(f)
+        if self.meta.get("schema") != DEGRADED_SCHEMA:
+            raise ValueError("%s: not a degraded set" % path)
+        self.source = Dataset(self.meta["from"])
+        self.index = []
+        with open(os.path.join(self.path, "index.jsonl"), encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                e = json.loads(line)
+                o = self.source.by_id[e["from"]]
+                with open(self._file(e["image"]), "rb") as g:
+                    import hashlib
+                    sha = hashlib.sha256(g.read()).hexdigest()
+                e.update({"image_sha256": sha, "split": o.get("split"), "split_key": o.get("split_key"), "held": False,
+                          "template": o.get("template"), "copy_turn": e.get("turn", 0)})
+                self.index.append(e)
+
+    def _file(self, rel):
+        full = os.path.realpath(os.path.join(self.path, rel))
+        if os.path.commonpath([full, os.path.realpath(self.path)]) != os.path.realpath(self.path):
+            raise ValueError("%s leaves the set" % rel)
+        return full
+
+    def image_path(self, e):
+        return self._file(e["image"])
+
+    def mask_path(self, e):
+        return None
+
+    def labels(self, e):
+        with open(self._file(e["labels"]), encoding="utf-8") as f:
+            d = json.load(f)
+        src = self.source.labels(self.source.by_id[e["from"]])
+        page = dict(src["page"])
+        page["held"] = False
+        page["turn"] = (teacher_turn(src) + int(e.get("copy_turn") or 0)) % 360
+        page["width"], page["height"] = d["page"]["width"], d["page"]["height"]
+        return {"page": page, "boxes": d.get("boxes", []), "exhaustive": src.get("exhaustive", [])}
+
+
+def open_set(path):
+    """A dataset, or a degraded set read as one."""
+    with open(os.path.join(path, "dataset.json"), encoding="utf-8") as f:
+        schema = json.load(f).get("schema")
+    return DegradedSet(path) if schema == DEGRADED_SCHEMA else Dataset(path)
+
+
 def build(datasets, out, side=SIDE, quality=QUALITY, append=False):
     os.makedirs(os.path.join(out, "pages"), mode=0o700, exist_ok=True)
     os.chmod(out, 0o700)
@@ -157,7 +223,7 @@ def build(datasets, out, side=SIDE, quality=QUALITY, append=False):
     n = 0
     with open(idx_path, "a", encoding="utf-8") as idx:
         for dpath in datasets:
-            ds = Dataset(dpath)
+            ds = open_set(dpath)
             name = os.path.basename(os.path.normpath(dpath))
             for e in ds.index:
                 cid = "%s:%s" % (name, e["id"])

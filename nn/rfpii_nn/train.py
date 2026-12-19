@@ -127,9 +127,18 @@ class Checkpoint:
             os.remove(self.path)
 
 
-def load_pages(caches, exclusion, splits, need):
+def held_out(line, counties):
+    """Is a page in one of `counties` (county codes), which a round keeps
+    out of its training and validation altogether, so that the shortcut
+    test of §5 has pages from a county the round never trained on?"""
+    key = line.get("split_key") or ""
+    return any(key.startswith("county:%s/" % c) for c in counties)
+
+
+def load_pages(caches, exclusion, splits, need, hold_out=()):
     """Cache lines of `splits` that the gold set doesn't exclude, with labels
-    for `need` ("m1" or "m2"), each with its cache folder."""
+    for `need` ("m1" or "m2"), each with its cache folder; none of the
+    counties in `hold_out`."""
     if exclusion is None:
         raise ValueError("training needs the gold set's exclusion")
     out = []
@@ -138,6 +147,8 @@ def load_pages(caches, exclusion, splits, need):
             if l.get("split") not in splits or l.get("held"):
                 continue
             if exclusion.excludes(l):
+                continue
+            if hold_out and held_out(l, hold_out):
                 continue
             if need == "m1" and max(l["m1"].values()) < 0:
                 continue
@@ -256,8 +267,9 @@ def train_m1(a):
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     excl = gold_mod.Exclusion.load(a.gold)
-    train = load_pages(a.cache, excl, ("train",), "m1")
-    val = load_pages(a.cache, excl, ("val",), "m1")
+    hold = tuple(a.hold_out_county or ())
+    train = load_pages(a.cache, excl, ("train",), "m1", hold)
+    val = load_pages(a.cache, excl, ("val",), "m1", hold)
     os.makedirs(a.out, mode=0o700, exist_ok=True)
     dl, dl_sha = data_list(train)
     write_private(os.path.join(a.out, "m1_data_list.txt"), dl)
@@ -299,7 +311,8 @@ def train_m1(a):
            "commit": commit(), "versions": versions(), "params": models.n_params(model),
            "data": {"caches": [os.path.basename(os.path.normpath(c)) for c in a.cache], "train_pages": len(train), "val_pages": len(val),
                     "train_by_source": count_by(train, "source_kind"), "data_list_sha256": dl_sha,
-                    "excluded_by_gold": "reference set and synthetic gold seeds (gold.Exclusion)"},
+                    "excluded_by_gold": "reference set and synthetic gold seeds (gold.Exclusion)",
+                    "counties_held_out": len(hold), "held_out_counties": list(hold)},
            "init": init, "steps": steps, "seconds_loading": round(load_s, 1), "seconds_training": round(train_s, 1),
            "loss_first_50": round(float(np.mean(losses[:50])), 4), "loss_last_50": round(float(np.mean(losses[-50:])), 4),
            "resumed_from_step": start or None, "val": val_scores}
@@ -437,8 +450,9 @@ def train_m2(a):
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     excl = gold_mod.Exclusion.load(a.gold)
-    train = load_pages(a.cache, excl, ("train",), "m2")
-    val = load_pages(a.cache, excl, ("val",), "m2")
+    hold = tuple(a.hold_out_county or ())
+    train = load_pages(a.cache, excl, ("train",), "m2", hold)
+    val = load_pages(a.cache, excl, ("val",), "m2", hold)
     if recipe.get("max_val"):
         # a fixed draw of the validation pages, across their sources
         val = sorted(val, key=lambda l: hashlib.sha256(("val:" + l["id"]).encode()).hexdigest())[: recipe["max_val"]]
@@ -496,7 +510,8 @@ def train_m2(a):
            "commit": commit(), "versions": versions(), "params": models.n_params(model),
            "data": {"caches": [os.path.basename(os.path.normpath(c)) for c in a.cache], "train_pages": len(train), "val_pages": len(val),
                     "train_by_source": count_by(train, "source_kind"), "data_list_sha256": dl_sha,
-                    "excluded_by_gold": "reference set and synthetic gold seeds (gold.Exclusion)"},
+                    "excluded_by_gold": "reference set and synthetic gold seeds (gold.Exclusion)",
+                    "counties_held_out": len(hold), "held_out_counties": list(hold)},
            "init": init, "steps_planned": steps, "steps": done, "seconds_loading": round(load_s, 1), "seconds_training": round(train_s, 1),
            "loss_first_25": [round(float(v), 4) for v in np.mean(losses[:25], axis=0)],
            "loss_last_25": [round(float(v), 4) for v in np.mean(losses[-25:], axis=0)],
@@ -674,6 +689,8 @@ def main(argv=None):
         p.add_argument("--recipe", required=True)
         p.add_argument("--out", required=True)
         p.add_argument("--init", help="the previous round's run: start from its weights (NEURAL.md §6, S_k from S_(k-1))")
+        p.add_argument("--hold-out-county", action="append", metavar="CODE",
+                       help="a county (code) kept out of training and validation: §5's shortcut test of a county never trained on")
     e = sub.add_parser("export")
     e.add_argument("--run", required=True)
     e.add_argument("--check-cache", help="a cache whose first pages also check the export")
