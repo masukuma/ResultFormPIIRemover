@@ -385,6 +385,17 @@ and the IEBC logo in the protected header is settled as the teacher's; a
 field both see whose student box, grown by a block, covers every block the
 teacher blacked in it differs only in extent, and is settled.
 
+Milestone 4 adds **the comments rule**, with a class of its own for the
+comments' writing (`comment_text`, M2's tenth class, learnt from the pen
+of synthetic pages): a student signature box at least half inside the
+student's comments box, at least half covered by its comment_text boxes,
+the best of which scores higher than the signature, is the comments'
+writing, which stays readable (today's policy), and is settled; stage B
+drops it too (`nn::comment_writing`). A signature the student reads as a
+signature more than as writing, inside the comments box or not, is not
+settled by it: it stays a kind-1 flag until the owner decides what a
+signature in the comments box is (§13).
+
 **How flagged disagreements count against a gate** (proposed by milestone
 3; `disagree.gate`). A flagged disagreement is one no rule settled, and no
 one will, so a gate counts every one against the student, as the error that
