@@ -236,7 +236,7 @@ def prepare(run_dir, shadow, report_dir, datasets, fault, out, n_regression=150,
             with os.fdopen(fd, "wb") as f:
                 np.savez(f, f=feat.astype(np.float16), ltrb=ltrb.astype(np.float16))
             teacher = [{"class": b["class"], "box": b["box"]} for b in labels.get("boxes", []) if b.get("class") in FIELDS and not b.get("empty") and not b.get("stamp_band")]
-            index.append({"file": name, "role": role, "scale": scale, "size": [up.shape[1], up.shape[0]], "orig": [w0, h0], "turn": turn,
+            index.append({"file": name, "id": pid, "role": role, "scale": scale, "size": [up.shape[1], up.shape[0]], "orig": [w0, h0], "turn": turn,
                           "teacher": teacher, "faults": faults.get(pid, [])})
     w = model.hm_out.weight.detach().numpy()[:, :, 0, 0]
     b = model.hm_out.bias.detach().numpy()

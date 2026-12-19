@@ -188,10 +188,26 @@ fn events(root: &Path, kind: &str) -> Vec<Value> {
     std::fs::read_to_string(root.join("out/journal.jsonl")).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|e| e["kind"] == kind).collect()
 }
 
+/// The date `days` before today, YYYY-MM-DD (civil from days, H. Hinnant):
+/// a DPIA submitted then is still inside its 60 days whenever the test runs.
+fn days_ago(days: i64) -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 - days * 86400;
+    let z = secs.div_euclid(86400) + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{:04}-{:02}-{:02}", y, m, d)
+}
+
 #[test]
 fn a_job_without_models_runs_to_its_report_and_releases_nothing() {
     let root = tmpdir("job-no-model");
-    let job = job_setup(&root, "instructions: \"\"\ndpia: {reference: ODPC/DPIA/2026/1, submitted_on: 2026-10-20, status: submitted}\n");
+    let job = job_setup(&root, &format!("instructions: \"\"\ndpia: {{reference: ODPC/DPIA/2026/1, submitted_on: {}, status: submitted}}\n", days_ago(10)));
     let (rc, out) = rfpii(&["job", s(&job)]);
     assert_eq!(rc, 2, "{}", out);
     let o = root.join("out");

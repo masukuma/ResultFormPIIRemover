@@ -97,6 +97,20 @@
     0.55,
     0.4,
     0.3
+   ],
+   "input": {
+    "side": 768
+   },
+   "classes": [
+    "signature",
+    "id_number",
+    "phone_number",
+    "name",
+    "stamp",
+    "results_region",
+    "agents_table",
+    "declaration",
+    "comments"
    ]
   }
  ]

@@ -8,6 +8,7 @@
 //! the recorded files (m1.onnx, m2.onnx and, for R1, r1.onnx), and say they
 //! were skipped otherwise.
 
+use opencv::prelude::MatTraitConst;
 use rfpii::nn;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -54,7 +55,9 @@ fn the_input_tensors_are_pythons_byte_for_byte() {
             let (x, h, w, scale) = nn::m2_input(&up, s).unwrap();
             let want = &t["m2"][s.to_string()];
             assert_eq!(vec![1, 3, h as u64, w as u64], want["shape"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect::<Vec<_>>(), "{name}: M2's shape at {s}");
-            assert_eq!(scale, want["scale"].as_f64().unwrap(), "{name}: M2's scale at {s}");
+            // the same division in both; serde_json reads a decimal to within an ulp
+            let ws = want["scale"].as_f64().unwrap();
+            assert!((scale - ws).abs() <= 4.0 * f64::EPSILON * ws, "{name}: M2's scale at {s}: {scale} against {ws}");
             assert_eq!(sha_f32(&x), want["sha256"].as_str().unwrap(), "{name}: M2's input at {s}");
         }
         let mut r1 = Vec::new();
