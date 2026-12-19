@@ -13,7 +13,7 @@ use crate::align::AlignSettings;
 use crate::io::{self, PageImage, SourcePage};
 use crate::kiems;
 use crate::masking::MaskSettings;
-use crate::pipeline::{redact_pages, Found, PageOptions, PageResult};
+use crate::pipeline::{Found, PageOptions, PageResult};
 use crate::proof;
 use crate::pyjson::{np_round, round_n};
 use crate::pyrand::PyRandom;
@@ -68,6 +68,16 @@ pub struct Config {
     /// stage C: the local reviewer (`nn::review`) reviews in place of the
     /// vision models, with `vlm_audit`: no model call, no transfer abroad
     pub local_review: Option<std::sync::Arc<crate::nn::Checked>>,
+    /// stage D (NEURAL.md §7): a page the pipeline holds is read by the
+    /// networks (M1 to M4, `held::read_held`), masked from what they read
+    /// and published only through every gate, always reviewed
+    pub nn_stage_d: Option<std::sync::Arc<crate::nn::Checked>>,
+    /// the review stage D needs is the job's (`held_pages: local`), made
+    /// before the page is published, not this run's `vlm_audit`
+    pub nn_stage_d_job_review: bool,
+    /// for measuring stage D (its gate's degraded copies, synthetic
+    /// pages): every page is read by it, as if the pipeline held it
+    pub nn_stage_d_all: bool,
 }
 
 /// The line written below each published page: that it is a redacted copy,
@@ -94,6 +104,13 @@ impl Config {
         // only when on, so a run without it records what it always did
         if let Some(c) = &self.nn_second_opinion {
             s["nn_stage_b"] = c.record();
+        }
+        if let Some(c) = &self.nn_stage_d {
+            s["nn_stage_d"] = c.record();
+            s["nn_stage_d"]["review"] = json!(if self.nn_stage_d_job_review { "job" } else { "run" });
+            if self.nn_stage_d_all {
+                s["nn_stage_d"]["every_page"] = json!(true);
+            }
         }
         s
     }
@@ -380,6 +397,12 @@ fn on_stamps(f: &Found, protected: &[Value]) -> f64 {
     inside as f64 / 100.0
 }
 
+/// What a run's report says of a page stage D read: M1's answer, how many
+/// fields M2 placed, how long the networks took.
+fn stage_d_report(r: &crate::held::HeldRead) -> Value {
+    json!({"m1": r.m1.to_value(), "fields": r.fields.len(), "results_regions": r.regions.len(), "stamps": r.stamps.len(), "m3_tiles": r.tiles.len(), "ms": round_n(r.ms, 1)})
+}
+
 /// `page`: only that page of the source (from 1) is the document (a
 /// scanned batch of many forms, each page published on its own).
 ///
@@ -436,6 +459,8 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
     // stage B's finds, and what it read on each page
     let mut nn_found: Vec<Vec<Found>> = vec![vec![]; n];
     let mut nn_pages: Vec<Option<Value>> = vec![None; n];
+    // stage D: what the networks read on each held page
+    let mut nn_d: Vec<Option<crate::held::HeldRead>> = vec![None; n];
     // spot masks: given for this run, or recorded by the one replayed
     let mut spots: Vec<Vec<Value>> = (0..n).map(|i| cfg.spots_for(&source_sha, number(i))).collect();
     if let Some(m) = replay {
@@ -445,20 +470,63 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
             spots[i] = p["spot_masks"].as_array().cloned().unwrap_or_default();
             nn_found[i] = p["nn_found"].as_array().map(|a| a.iter().filter_map(Found::from_value).collect()).unwrap_or_default();
             nn_pages[i] = p.get("nn").cloned();
+            nn_d[i] = p.get("nn_stage_d").and_then(|d| crate::held::HeldRead::from_value(&d["read"]));
         }
     }
     let spot_found: Vec<Vec<Found>> = spots.iter().map(|s| s.iter().filter_map(Found::from_value).collect()).collect();
     // Every pass starts from the seed: the output depends only on the seed
     // and what is masked, however many passes the review took. Spot masks
     // are masked as the review's finds are.
-    let run = |found: &[Vec<Found>], nn: &[Vec<Found>], whole: &[Vec<String>]| -> Result<Vec<PageResult>> {
+    // Stage D's pages are masked from what the networks read, after the
+    // rest, from the same seed (`held::mask_held`); the templates are not
+    // tried on them again.
+    let run = |found: &[Vec<Found>], nn: &[Vec<Found>], whole: &[Vec<String>], d: &[Option<crate::held::HeldRead>]| -> Result<Vec<PageResult>> {
         let mut rng = PyRandom::new(seed);
         opencv::core::set_rng_seed((seed % (1u64 << 31)) as i32)?;
         let found: Vec<Vec<Found>> = found.iter().zip(nn).zip(&spot_found).map(|((f, b), s)| f.iter().chain(b).chain(s).cloned().collect()).collect();
         let po = PageOptions { form: form.clone(), strict: cfg.strict_structure, generic: cfg.generic, found, whole: whole.to_vec(), ..Default::default() };
-        redact_pages(&pixels, templates, &cfg.align, &cfg.mask, &mut rng, &po)
+        let mut doc: Vec<Option<PageResult>> = Vec::with_capacity(pixels.len());
+        for (i, p) in pixels.iter().enumerate() {
+            doc.push(if d[i].is_none() { Some(crate::pipeline::redact_page_at(p, i, templates, &cfg.align, &cfg.mask, &mut rng, &po)?) } else { None });
+        }
+        for (i, r) in d.iter().enumerate() {
+            if let Some(r) = r {
+                let t = templates.iter().find(|t| t.name == r.m1.printing && form.as_ref().is_none_or(|f| &t.form == f));
+                doc[i] = Some(crate::held::mask_held(&pixels[i], r, &po.found[i], t, &cfg.mask, &mut rng, po.verify)?);
+            }
+        }
+        Ok(doc.into_iter().map(|p| p.expect("every page masked")).collect())
     };
-    let mut doc = run(&found, &nn_found, &whole)?;
+    // with --nn-stage-d-all every page is read by stage D from the start
+    if let (Some(c), None, true) = (cfg.nn_stage_d.as_deref(), replay, cfg.nn_stage_d_all) {
+        for i in 0..n {
+            nn_d[i] = Some(crate::held::read_held(c, &pixels[i])?.as_recorded());
+        }
+    }
+    let mut doc = run(&found, &nn_found, &whole, &nn_d)?;
+
+    // Stage D (NEURAL.md §7): each page the pipeline holds is read by the
+    // networks and masked from what they read; it publishes only through
+    // every gate, and is always reviewed: by this run's review, or the
+    // job's (`held_pages: local`).
+    let mut nn_d_held: Vec<String> = Vec::new();
+    if let (Some(c), None) = (cfg.nn_stage_d.as_deref(), replay) {
+        let held: Vec<usize> = (0..n).filter(|&i| nn_d[i].is_none() && !doc[i].ok).collect();
+        if !held.is_empty() {
+            for &i in &held {
+                nn_d[i] = Some(crate::held::read_held(c, &pixels[i])?.as_recorded());
+            }
+            doc = run(&found, &nn_found, &whole, &nn_d)?;
+        }
+    }
+    let reviewed_here = cfg.vlm_audit && (cfg.reviewer.is_some() || cfg.local_review.is_some());
+    if replay.is_none() && !cfg.nn_stage_d_job_review && !reviewed_here {
+        for i in 0..n {
+            if nn_d[i].is_some() && doc[i].ok {
+                nn_d_held.push(format!("page {}: read by stage D, which is always reviewed, and this run has no review (--vlm-audit, or the job's)", number(i)));
+            }
+        }
+    }
 
     // Stage B, the second opinion (NEURAL.md §7): on a page the pipeline
     // publishes, the networks' field boxes over writing it left visible
@@ -467,25 +535,33 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
     // or over no writing the leak check reads are dropped (`nn::second_opinion`).
     // Every block the pipeline blacked stays black, and a page whose extra
     // blocks pass §0's margin (5%) is held for a person.
+    // A whole signature the model and the rules both take for one doesn't
+    // count toward the margin (the owner's decision of 19 December 2026).
     let mut nn_held: Vec<String> = Vec::new();
+    let mut nn_agreed: Vec<Vec<[f64; 4]>> = vec![Vec::new(); n];
     if let (Some(c), None) = (cfg.nn_second_opinion.as_deref(), replay) {
         if doc.iter().all(|p| p.ok) {
             let teacher: Vec<Option<crate::util::Grid>> = doc.iter().map(|p| p.blocks.clone()).collect();
             for (i, p) in doc.iter().enumerate() {
+                if nn_d[i].is_some() {
+                    continue; // stage D masked what the networks read there
+                }
                 let t0 = std::time::Instant::now();
-                let (mut rec, add) = crate::nn::second_opinion_page(c, &pixels[i], p, templates)?;
+                let (mut rec, add, agreed) = crate::nn::second_opinion_page(c, &pixels[i], p, templates)?;
                 rec["ms"] = json!(round_n(t0.elapsed().as_secs_f64() * 1000.0, 1));
                 nn_pages[i] = Some(rec);
                 nn_found[i] = add;
+                nn_agreed[i] = agreed;
             }
             if nn_found.iter().any(|f| !f.is_empty()) {
-                doc = run(&found, &nn_found, &whole)?;
+                doc = run(&found, &nn_found, &whole, &nn_d)?;
                 for i in 0..n {
                     if nn_found[i].is_empty() {
                         continue;
                     }
                     if let (Some(t), Some(b), Some(rec)) = (&teacher[i], &doc[i].blocks, nn_pages[i].as_mut()) {
-                        let (extra, kept, within) = crate::nn::margin(t, b);
+                        let exempt = crate::nn::blocks_of(&nn_agreed[i], b.rows, b.cols);
+                        let (extra, kept, within) = crate::nn::margin(t, b, &exempt);
                         rec["extra_blocks"] = json!(extra);
                         rec["teacher_blocks"] = json!(t.count());
                         if !kept {
@@ -515,7 +591,7 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
                     whole[i] = p.unsure.clone();
                 }
             }
-            doc = run(&found, &nn_found, &whole)?;
+            doc = run(&found, &nn_found, &whole, &nn_d)?;
         }
         if doc.iter().all(|p| p.ok) {
             let mut clean = false;
@@ -594,7 +670,7 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
                 if round == cfg.vlm_rounds {
                     break;
                 }
-                doc = run(&found, &nn_found, &whole)?;
+                doc = run(&found, &nn_found, &whole, &nn_d)?;
                 if !doc.iter().all(|p| p.ok) {
                     break;
                 }
@@ -614,6 +690,7 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
     problems.extend(document_rules(&doc, templates));
     problems.extend(unresolved);
     problems.extend(nn_held);
+    problems.extend(nn_d_held);
 
     report["pages"] = Value::Array(doc.iter().map(page_report).collect());
     if !problems.is_empty() {
@@ -623,6 +700,9 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
         }
         if nn_pages.iter().any(|r| r.is_some()) {
             report["nn"] = json!(nn_pages);
+        }
+        if nn_d.iter().any(|r| r.is_some()) {
+            report["nn_stage_d"] = json!(nn_d.iter().map(|r| r.as_ref().map(|r| stage_d_report(r))).collect::<Vec<_>>());
         }
         let redacted = doc.iter().filter_map(|p| p.image.clone()).collect();
         return Ok(Outcome { ok: false, report, manifest: None, pdf: None, redacted_pages: redacted, source_pages: pages });
@@ -695,6 +775,22 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
         }
         if !nn_found[i].is_empty() {
             mp["nn_found"] = json!(nn_found[i].iter().map(|f| f.to_value()).collect::<Vec<_>>());
+        }
+        if let Some(r) = &nn_d[i] {
+            // M3's mask is kept with the review's files, never published:
+            // it shows the writing
+            let mut d = json!({"read": r.to_value()});
+            if let (Some(m), None) = (&r.mask, replay) {
+                let rel_mask = output_rel(rel, Some(number(i)), ".m3.png");
+                let path = Path::new(&cfg.review).join("nn").join(&rel_mask);
+                if let Some(par) = path.parent() {
+                    std::fs::create_dir_all(par)?;
+                }
+                let png = crate::io::encode(m, "png", 0)?;
+                std::fs::write(&path, &png)?;
+                d["m3_mask"] = json!({"file": Path::new("nn").join(&rel_mask).to_string_lossy(), "sha256": proof::sha256(&png)});
+            }
+            mp["nn_stage_d"] = d;
         }
         mpages.push(mp);
         reds.push(red);
@@ -835,7 +931,7 @@ mod tests {
             templates: String::new(), out: String::new(), review: String::new(), align: AlignSettings::default(), mask: MaskSettings::default(),
             strict_structure: false, generic: true, vlm_audit: false, vlm_fallback: false, reviewer: None, vlm_rescue: false, vlm_rounds: 2,
             pdf_signer: None, orient: None, controller: None, transfers: None, kenya_hosts: vec![], supersedes: vec![], notice: true, spot_masks: vec![],
-            nn_second_opinion: None, local_review: None,
+            nn_second_opinion: None, local_review: None, nn_stage_d: None, nn_stage_d_job_review: false, nn_stage_d_all: false,
         }
     }
 

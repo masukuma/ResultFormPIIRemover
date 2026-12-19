@@ -5,7 +5,7 @@ use anyhow::Result;
 use clap::{Args, Subcommand};
 use std::path::PathBuf;
 
-use rfpii::dataset::{check, compare, ink, synth, teacher};
+use rfpii::dataset::{check, compare, degrade, ink, synth, teacher};
 
 #[derive(Args)]
 pub struct DatasetArgs {
@@ -22,6 +22,10 @@ pub enum DatasetCmd {
     /// The pipeline's own ink masks (dark ink, rules, stamp ink) of any
     /// pages, for scoring a network against the rules (M3's rule stem)
     Ink(InkArgs),
+    /// Degraded copies of a teacher dataset's pages (turned, photographed,
+    /// folded, blurred, faint), the teacher's masks and boxes moved with
+    /// them: stage D's gate (NEURAL.md §7)
+    Degrade(DegradeArgs),
     /// Check a dataset: hashes, schemas, boxes inside images, masks' sizes
     Check {
         dataset: PathBuf,
@@ -69,7 +73,9 @@ pub struct SynthArgs {
     /// masks scaled with them)
     #[arg(long)]
     max_side: Option<u32>,
-    /// mixed (photos and scans, some turned), clean (light scans), photo
+    /// mixed (photos and scans, some turned), clean (light scans), photo,
+    /// held (like the pages the pipeline holds: photos, half turned, most
+    /// folded or blurred, the pen often faint)
     #[arg(long, default_value = "mixed")]
     profile: String,
     /// Share of samples that are negatives: results pages, unfilled forms,
@@ -109,6 +115,31 @@ pub struct BuildArgs {
     no_masks: bool,
     #[arg(long)]
     append: bool,
+    #[arg(long, default_value_t = workers())]
+    workers: usize,
+}
+
+#[derive(Args)]
+pub struct DegradeArgs {
+    /// A teacher dataset (`dataset build`)
+    #[arg(long)]
+    from: PathBuf,
+    /// The pages to copy: one page id a line
+    #[arg(long)]
+    ids: PathBuf,
+    /// Folder to write (new or empty)
+    #[arg(long)]
+    out: PathBuf,
+    /// Page i's look has seed SEED + i
+    #[arg(long, default_value_t = 0)]
+    seed: u64,
+    /// The teacher's manifests (files, or folders searched): the blocks each
+    /// page's manifest says were blacked become the copy's mask bit 8. A
+    /// teacher dataset's masks are the rules' ink only, so a copy of one
+    /// needs them; without, bit 8 is taken from the dataset's masks (a
+    /// synthetic redacted set)
+    #[arg(long)]
+    manifests: Vec<PathBuf>,
     #[arg(long, default_value_t = workers())]
     workers: usize,
 }
@@ -181,6 +212,12 @@ pub fn run(a: DatasetArgs) -> Result<i32> {
                 eprintln!("warning: {} source(s) not found under --originals", meta["parameters"]["sources_missing"]);
             }
             Ok(if r["failed"].as_u64().unwrap_or(0) > 0 { 2 } else { 0 })
+        }
+        DatasetCmd::Degrade(d) => {
+            let ids: Vec<String> = std::fs::read_to_string(&d.ids)?.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+            let meta = degrade::run(&degrade::DegradeOptions { from: d.from, ids, out: d.out.clone(), seed: d.seed, manifests: d.manifests, workers: d.workers })?;
+            println!("{}: {} pages written, {} failed", d.out.display(), meta["pages"], meta["failed"]);
+            Ok(if meta["failed"].as_u64().unwrap_or(0) > 0 { 2 } else { 0 })
         }
         DatasetCmd::Ink(i) => {
             let mut jobs = match &i.list {

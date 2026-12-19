@@ -10,6 +10,7 @@ pub mod annex;
 pub mod bundle;
 pub mod dataset;
 pub mod generic;
+pub mod held;
 pub mod io;
 pub mod job;
 pub mod kiems;

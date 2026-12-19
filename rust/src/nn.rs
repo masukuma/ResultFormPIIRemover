@@ -136,6 +136,9 @@ pub struct Checked {
     pub m1: ModelFile,
     pub m2: ModelFile,
     pub r1: Option<ModelFile>,
+    /// M3 (the ink segmenter) and M4 (the character slots): stage D's
+    pub m3: Option<ModelFile>,
+    pub m4: Option<ModelFile>,
     pub side: usize,
     pub thresholds: Vec<f64>,
     /// run below the stage its registry entry has reached
@@ -152,6 +155,11 @@ pub fn find_entry<'a>(registry: &'a Value, model: &str, sha: &str) -> Option<&'a
 /// model, whose stage is at least `stage` unless `unpromoted`. Any
 /// mismatch is refused.
 pub fn check(dir: &Path, registry: &Value, stage: &str, reviewer: bool, unpromoted: bool) -> Result<Checked> {
+    check_with(dir, registry, stage, reviewer, false, unpromoted)
+}
+
+/// `check`, and with `ink` M3 and M4 as well (m3.onnx, m4.onnx: stage D).
+pub fn check_with(dir: &Path, registry: &Value, stage: &str, reviewer: bool, ink: bool, unpromoted: bool) -> Result<Checked> {
     let want = stage_index(stage).ok_or_else(|| anyhow!("no stage {:?}", stage))?;
     let load = |file: &str, model: &str| -> Result<ModelFile> {
         let path = dir.join(file);
@@ -176,21 +184,22 @@ pub fn check(dir: &Path, registry: &Value, stage: &str, reviewer: bool, unpromot
     let m1 = load("m1.onnx", "M1")?;
     let m2 = load("m2.onnx", "M2")?;
     let r1 = if reviewer { Some(load("r1.onnx", "R1")?) } else { None };
+    let (m3, m4) = if ink { (Some(load("m3.onnx", "M3")?), Some(load("m4.onnx", "M4")?)) } else { (None, None) };
     let thresholds: Vec<f64> = m2.entry["thresholds"].as_array().map(|a| a.iter().filter_map(|v| v.as_f64()).collect()).unwrap_or_default();
     if thresholds.is_empty() || thresholds.len() > CLASSES.len() {
         bail!("M2 {}: the registry gives no class thresholds", m2.version());
     }
     let side = m2.entry["input"]["side"].as_u64().map(|s| s as usize).unwrap_or(M2_SIDE);
-    let below = std::iter::once(&m1).chain(std::iter::once(&m2)).chain(r1.as_ref()).any(|m| stage_index(m.stage()).unwrap_or(0) < want);
-    Ok(Checked { dir: dir.to_path_buf(), m1, m2, r1, side, thresholds, unpromoted: below })
+    let below = std::iter::once(&m1).chain(std::iter::once(&m2)).chain(r1.as_ref()).chain(m3.as_ref()).chain(m4.as_ref()).any(|m| stage_index(m.stage()).unwrap_or(0) < want);
+    Ok(Checked { dir: dir.to_path_buf(), m1, m2, r1, m3, m4, side, thresholds, unpromoted: below })
 }
 
 impl Checked {
     /// What a manifest and the ledger record of the models.
     pub fn record(&self) -> Value {
         let mut models = vec![self.m1.record(), self.m2.record()];
-        if let Some(r) = &self.r1 {
-            models.push(r.record());
+        for m in [&self.r1, &self.m3, &self.m4].into_iter().flatten() {
+            models.push(m.record());
         }
         json!({"models": models, "runtime": crate::ocr::runtime_name(), "unpromoted": self.unpromoted})
     }
@@ -227,14 +236,24 @@ pub struct Nets {
     m1: Session,
     m2: Session,
     r1: Option<Session>,
+    m3: Option<Session>,
+    m4: Option<Session>,
 }
 
 thread_local! {
-    static NETS: RefCell<Option<Nets>> = const { RefCell::new(None) };
+    /// This thread's sessions, one set per set of models (most recent
+    /// last): a run reads with stage D's models and reviews with the local
+    /// reviewer's, page after page, and loading a set again each time it
+    /// changes costs seconds.
+    static NETS: RefCell<Vec<Nets>> = const { RefCell::new(Vec::new()) };
 }
 
+/// How many sets of sessions a thread keeps.
+const NETS_KEPT: usize = 3;
+
 fn key(c: &Checked) -> String {
-    format!("{}{}{}", c.m1.sha256, c.m2.sha256, c.r1.as_ref().map(|r| r.sha256.as_str()).unwrap_or(""))
+    let o = |m: &Option<ModelFile>| m.as_ref().map(|r| r.sha256.clone()).unwrap_or_default();
+    format!("{}{}{}{}{}", c.m1.sha256, c.m2.sha256, o(&c.r1), o(&c.m3), o(&c.m4))
 }
 
 /// Run `f` with this thread's sessions of `c`'s models.
@@ -242,10 +261,26 @@ pub fn with_nets<T>(c: &Checked, f: impl FnOnce(&mut Nets) -> Result<T>) -> Resu
     NETS.with(|n| {
         let mut n = n.borrow_mut();
         let k = key(c);
-        if n.as_ref().is_none_or(|x| x.sha != k) {
-            *n = Some(Nets { sha: k, m1: session(&c.m1)?, m2: session(&c.m2)?, r1: c.r1.as_ref().map(session).transpose()? });
+        match n.iter().position(|x| x.sha == k) {
+            Some(i) => {
+                let x = n.remove(i);
+                n.push(x);
+            }
+            None => {
+                if n.len() >= NETS_KEPT {
+                    n.remove(0);
+                }
+                n.push(Nets {
+                    sha: k,
+                    m1: session(&c.m1)?,
+                    m2: session(&c.m2)?,
+                    r1: c.r1.as_ref().map(session).transpose()?,
+                    m3: c.m3.as_ref().map(session).transpose()?,
+                    m4: c.m4.as_ref().map(session).transpose()?,
+                });
+            }
         }
-        f(n.as_mut().unwrap())
+        f(n.last_mut().unwrap())
     })
 }
 
@@ -624,6 +659,279 @@ impl Nets {
     }
 }
 
+// --- M3, the ink segmenter (nn/rfpii_nn/m3.py) ---------------------------------------------------
+
+/// M3 reads a page in tiles of this many px, overlapping by `M3_OVERLAP`.
+pub const M3_TILE: usize = 512;
+pub const M3_OVERLAP: usize = 64;
+/// M3's classes, as separate sigmoids, and the bits a mask gives them.
+pub const M3_CLASSES: [&str; 4] = ["paper", "print", "pen", "stamp"];
+pub const M3_PRINT: u8 = 1;
+pub const M3_PEN: u8 = 2;
+pub const M3_STAMP: u8 = 4;
+
+/// `m3.starts`: where the tiles start along a side of `n` px.
+pub fn m3_starts(n: usize) -> Vec<usize> {
+    if n <= M3_TILE {
+        return vec![0];
+    }
+    let mut out: Vec<usize> = (0..n - M3_TILE).step_by(M3_TILE - M3_OVERLAP).collect();
+    if out.last() != Some(&(n - M3_TILE)) {
+        out.push(n - M3_TILE);
+    }
+    out
+}
+
+/// `m3.owned`: the span [lo, hi) each tile owns, split at the middle of
+/// each overlap.
+pub fn m3_owned(st: &[usize], n: usize) -> Vec<(usize, usize)> {
+    let t = M3_TILE.min(n);
+    (0..st.len())
+        .map(|i| {
+            let lo = if i == 0 { 0 } else { (st[i - 1] + t + st[i]) / 2 };
+            let hi = if i == st.len() - 1 { n } else { (st[i] + t + st[i + 1]) / 2 };
+            (lo, hi)
+        })
+        .collect()
+}
+
+/// One tile of M3's reading: cut from the page (x0, y0, x1, y1), the
+/// region it owns, and the SHA-256 of its owned mask (`m3_tile_sha`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct M3Tile {
+    pub tile: [usize; 4],
+    pub owned: [usize; 4],
+    pub sha256: String,
+}
+
+impl M3Tile {
+    pub fn to_value(&self) -> Value {
+        json!({"tile": self.tile, "owned": self.owned, "sha256": self.sha256})
+    }
+    pub fn from_value(v: &Value) -> Option<M3Tile> {
+        let four = |k: &str| -> Option<[usize; 4]> {
+            let a: Vec<usize> = v[k].as_array()?.iter().filter_map(|x| x.as_u64().map(|x| x as usize)).collect();
+            (a.len() == 4).then(|| [a[0], a[1], a[2], a[3]])
+        };
+        Some(M3Tile { tile: four("tile")?, owned: four("owned")?, sha256: v["sha256"].as_str()?.to_string() })
+    }
+}
+
+/// `m3.tiles`: the tiles of a w x h page, row by row, each cut (at most
+/// a tile each way) and owned.
+pub fn m3_tiles(w: usize, h: usize) -> Vec<([usize; 4], [usize; 4])> {
+    let (xs, ys) = (m3_starts(w), m3_starts(h));
+    let (ox, oy) = (m3_owned(&xs, w), m3_owned(&ys, h));
+    let mut out = Vec::new();
+    for (j, &y) in ys.iter().enumerate() {
+        for (i, &x) in xs.iter().enumerate() {
+            out.push(([x, y, (x + M3_TILE).min(w), (y + M3_TILE).min(h)], [ox[i].0, oy[j].0, ox[i].1, oy[j].1]));
+        }
+    }
+    out
+}
+
+/// `m3.tile_input`: (3, 512, 512) float32 0-255, the tile cut from an RGB
+/// page and padded at the right and bottom by repeating its edge pixels.
+pub fn m3_tile_input(rgb: &Mat, t: [usize; 4]) -> Result<Vec<f32>> {
+    let [x0, y0, x1, y1] = t;
+    let crop = Mat::roi(rgb, Rect::new(x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32))?.try_clone()?;
+    let (ph, pw) = (M3_TILE - (y1 - y0), M3_TILE - (x1 - x0));
+    let crop = if ph > 0 || pw > 0 {
+        let mut p = Mat::default();
+        core::copy_make_border(&crop, &mut p, 0, ph as i32, 0, pw as i32, core::BORDER_REPLICATE, core::Scalar::all(0.0))?;
+        p
+    } else {
+        crop
+    };
+    let d = util::bytes(&crop)?;
+    let n = M3_TILE * M3_TILE;
+    let mut out = vec![0f32; 3 * n];
+    for (i, px) in d.chunks_exact(3).enumerate() {
+        for c in 0..3 {
+            out[c * n + i] = px[c] as f32;
+        }
+    }
+    Ok(out)
+}
+
+/// `m3.bits_of` for one pixel's four probabilities.
+fn m3_bits(p: [f32; 4]) -> u8 {
+    let mut b = 0u8;
+    if p[1] > 0.5 {
+        b |= M3_PRINT;
+    }
+    if p[2] > 0.5 {
+        b |= M3_PEN;
+    }
+    if p[3] > 0.5 {
+        b |= M3_STAMP;
+    }
+    b
+}
+
+/// `m3.tile_sha`: the SHA-256 of a tile's owned mask, as a manifest
+/// records it: the bits row by row, then its width and height as 4-byte
+/// little-endian numbers.
+pub fn m3_tile_sha(bits: &[u8], w: usize, h: usize) -> String {
+    let mut hh = Sha256::new();
+    hh.update(bits);
+    hh.update((w as u32).to_le_bytes());
+    hh.update((h as u32).to_le_bytes());
+    hex::encode(hh.finalize())
+}
+
+// --- M4, the character slots (nn/rfpii_nn/m4.py) ----------------------------------------------------
+
+pub const M4_H: usize = 48;
+pub const M4_MAX_W: usize = 640;
+pub const M4_GROW_X: f64 = 0.3;
+pub const M4_GROW_Y: f64 = 0.1;
+/// The counts of characters a rule can mask a number by: the pipeline's
+/// digits (8 for an ID, 10 for a phone number), give or take, as
+/// `m4.PLAUSIBLE`; any other count and the number is hidden whole.
+pub fn m4_plausible(class: &str, n: usize) -> bool {
+    match class {
+        "id_number" => (6..=9).contains(&n),
+        "phone_number" => (9..=11).contains(&n),
+        _ => false,
+    }
+}
+
+/// `m4.strip_box`: the strip's region of a w x h page, whole px inside it.
+pub fn m4_strip_box(b: &[f64; 4], w: usize, h: usize) -> [usize; 4] {
+    let bh = (b[3] - b[1]).max(1.0);
+    let (w, h) = (w as i64, h as i64);
+    let x0 = ((b[0] - M4_GROW_X * bh).floor() as i64).max(0).min(w - 1);
+    let y0 = ((b[1] - M4_GROW_Y * bh).floor() as i64).max(0).min(h - 1);
+    let x1 = ((b[2] + M4_GROW_X * bh).ceil() as i64).min(w).max(x0 + 1);
+    let y1 = ((b[3] + M4_GROW_Y * bh).ceil() as i64).min(h).max(y0 + 1);
+    [x0 as usize, y0 as usize, x1 as usize, y1 as usize]
+}
+
+/// `m4.strip_size`: the strip's width at 48 px high.
+pub fn m4_strip_w(cw: usize, ch: usize) -> usize {
+    let s = M4_H as f64 / ch as f64;
+    (util::round_even(cw as f64 * s) as usize).max(1).min(M4_MAX_W)
+}
+
+/// `m4.strip_input`: (48, W) float32 for a number's box on an RGB page
+/// (upright), its width W, and the strip's region on the page.
+pub fn m4_input(rgb: &Mat, b: &[f64; 4]) -> Result<(Vec<f32>, usize, [usize; 4])> {
+    let r = m4_strip_box(b, rgb.cols() as usize, rgb.rows() as usize);
+    let crop = Mat::roi(rgb, Rect::new(r[0] as i32, r[1] as i32, (r[2] - r[0]) as i32, (r[3] - r[1]) as i32))?.try_clone()?;
+    let mut grey = Mat::default();
+    imgproc::cvt_color_def(&crop, &mut grey, imgproc::COLOR_RGB2GRAY)?;
+    let (cw, ch) = (grey.cols() as usize, grey.rows() as usize);
+    let nw = m4_strip_w(cw, ch);
+    let s = if (nw, M4_H) == (cw, ch) {
+        grey
+    } else {
+        util::resize(&grey, nw as i32, M4_H as i32, if M4_H < ch { imgproc::INTER_AREA } else { imgproc::INTER_LINEAR })?
+    };
+    let d = util::bytes(&s)?;
+    Ok((d.iter().map(|&v| (255.0f32 - v as f32) * INV255).collect(), nw, r))
+}
+
+/// `m4.decode`: the slots [start, end) in strip columns from the columns'
+/// probabilities: the columns inside a character, cut at the cuts (local
+/// peaks over 0.5, at least 3 columns apart) and at gaps; a slot needs 3
+/// columns inside.
+pub fn m4_decode(p_in: &[f32], p_cut: &[f32]) -> Vec<(usize, usize)> {
+    let n = p_in.len();
+    let mut cuts: Vec<usize> = Vec::new();
+    for i in 0..n {
+        let lo = i.saturating_sub(2);
+        let hi = (i + 3).min(n);
+        let peak = p_cut[lo..hi].iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        if p_cut[i] > 0.5 && p_cut[i] >= peak && !cuts.iter().any(|&c| c.abs_diff(i) < 3) {
+            cuts.push(i);
+        }
+    }
+    let mut slots = Vec::new();
+    let mut cur: Option<(usize, usize)> = None;
+    for i in 0..n {
+        if p_in[i] > 0.5 && !cuts.contains(&i) {
+            cur = Some(match cur {
+                None => (i, i + 1),
+                Some((a, _)) => (a, i + 1),
+            });
+        } else if let Some(c) = cur.take() {
+            slots.push(c);
+        }
+    }
+    if let Some(c) = cur {
+        slots.push(c);
+    }
+    slots.into_iter().filter(|(a, b)| b - a >= 3).collect()
+}
+
+/// `m4.to_page`: strip columns -> page x, each slot [x0, x1].
+pub fn m4_to_page(slots: &[(usize, usize)], r: [usize; 4], nw: usize) -> Vec<[f64; 2]> {
+    let sx = (r[2] - r[0]) as f64 / nw as f64;
+    slots.iter().map(|&(a, b)| [round_n(r[0] as f64 + a as f64 * sx, 1), round_n(r[0] as f64 + b as f64 * sx, 1)]).collect()
+}
+
+impl Nets {
+    /// M3's four probabilities on one tile cut from an RGB page: (4, 512,
+    /// 512), class by class.
+    pub fn m3_tile(&mut self, rgb: &Mat, t: [usize; 4]) -> Result<Vec<f32>> {
+        let Some(m3) = self.m3.as_mut() else { bail!("no M3 in this model folder") };
+        let x = m3_tile_input(rgb, t)?;
+        let out = m3.run(ort::inputs![tensor([1, 3, M3_TILE, M3_TILE], x)?]).map_err(|e| anyhow!("{e}"))?;
+        Ok(out[0].try_extract_tensor::<f32>().map_err(|e| anyhow!("{e}"))?.1.to_vec())
+    }
+
+    /// M3 on an RGB page (as stored), as `m3.read_page`: the mask (CV_8U,
+    /// bits `M3_PRINT`, `M3_PEN`, `M3_STAMP`) and each tile read. `only`:
+    /// boxes (x0, y0, x1, y1); when given, only the tiles whose owned
+    /// region meets one are read, and the rest of the mask is 0.
+    pub fn m3_page(&mut self, rgb: &Mat, only: Option<&[[f64; 4]]>) -> Result<(Mat, Vec<M3Tile>)> {
+        let (w, h) = (rgb.cols() as usize, rgb.rows() as usize);
+        let mut out = vec![0u8; w * h];
+        let mut recs = Vec::new();
+        for (t, o) in m3_tiles(w, h) {
+            if let Some(bs) = only {
+                if !bs.iter().any(|b| b[0] < o[2] as f64 && b[2] > o[0] as f64 && b[1] < o[3] as f64 && b[3] > o[1] as f64) {
+                    continue;
+                }
+            }
+            let p = self.m3_tile(rgb, t)?;
+            let n = M3_TILE * M3_TILE;
+            let (ow, oh) = (o[2] - o[0], o[3] - o[1]);
+            let mut sub = vec![0u8; ow * oh];
+            for y in 0..oh {
+                for x in 0..ow {
+                    let (ty, tx) = (o[1] + y - t[1], o[0] + x - t[0]);
+                    let k = ty * M3_TILE + tx;
+                    let b = m3_bits([p[k], p[n + k], p[2 * n + k], p[3 * n + k]]);
+                    sub[y * ow + x] = b;
+                    out[(o[1] + y) * w + o[0] + x] = b;
+                }
+            }
+            recs.push(M3Tile { tile: t, owned: o, sha256: m3_tile_sha(&sub, ow, oh) });
+        }
+        Ok((util::from_bytes(h as i32, w as i32, &out)?, recs))
+    }
+
+    /// M4's two probabilities per column (inside, cut) for a strip.
+    pub fn m4_raw(&mut self, x: Vec<f32>, w: usize) -> Result<(Vec<f32>, Vec<f32>)> {
+        let Some(m4) = self.m4.as_mut() else { bail!("no M4 in this model folder") };
+        let t = Tensor::from_array(([1usize, M4_H, w], x)).map_err(|e| anyhow!("{e}"))?;
+        let out = m4.run(ort::inputs![t]).map_err(|e| anyhow!("{e}"))?;
+        let z = out[0].try_extract_tensor::<f32>().map_err(|e| anyhow!("{e}"))?.1.to_vec();
+        Ok((z[..w].to_vec(), z[w..2 * w].to_vec()))
+    }
+
+    /// M4's slots for a number's box on an RGB page (upright): each
+    /// character's [x0, x1] on the page.
+    pub fn m4_slots(&mut self, rgb: &Mat, b: &[f64; 4]) -> Result<Vec<[f64; 2]>> {
+        let (x, w, r) = m4_input(rgb, b)?;
+        let (pi, pc) = self.m4_raw(x, w)?;
+        Ok(m4_to_page(&m4_decode(&pi, &pc), r, w))
+    }
+}
+
 // --- stage B: the second opinion -----------------------------------------------------------------
 
 fn area(b: &[f64; 4]) -> f64 {
@@ -956,8 +1264,22 @@ pub fn second_opinion(
     rows: i32,
     cols: i32,
     comments: (f64, Option<[f64; 4]>),
-    mut visible: impl FnMut() -> Result<Mat>,
+    visible: impl FnMut() -> Result<Mat>,
 ) -> Result<Vec<(NnBox, Decision)>> {
+    Ok(second_opinion_with(boxes, blocks, protected, rows, cols, comments, visible)?.0)
+}
+
+/// `second_opinion`, also giving back the visible writing when it was
+/// computed (a page with a box the leak check was asked of).
+pub fn second_opinion_with(
+    boxes: &[NnBox],
+    blocks: &Grid,
+    protected: &[Value],
+    rows: i32,
+    cols: i32,
+    comments: (f64, Option<[f64; 4]>),
+    mut visible: impl FnMut() -> Result<Mat>,
+) -> Result<(Vec<(NnBox, Decision)>, Option<Mat>)> {
     let (text_h, area) = comments;
     let (regions, stamps) = protected_parts(protected);
     let mut out = Vec::new();
@@ -991,7 +1313,47 @@ pub fn second_opinion(
         };
         out.push((b.clone(), d));
     }
+    Ok((out, vis))
+}
+
+/// The stage-B finds that don't count toward §0's margin (the owner's
+/// decision of 19 December 2026): whole signatures the model and the rules
+/// (DESIGN.md's shape test, `rules_signature`) both take for one, in the
+/// comments box (`CommentsSignature`, both readings already asked) and
+/// anywhere else (an added signature box whose visible writing the rules
+/// take for one). Every other addition counts.
+pub fn agreed_signatures(decided: &[(NnBox, Decision)], visible: Option<&Mat>, text_h: f64) -> Result<Vec<[f64; 4]>> {
+    let mut out = Vec::new();
+    for (b, d) in decided {
+        let agreed = match d {
+            Decision::CommentsSignature => true,
+            Decision::Added if b.class == "signature" => match visible {
+                Some(v) => rules_signature(v, &b.rect, text_h)?.0,
+                None => false,
+            },
+            _ => false,
+        };
+        if agreed {
+            out.push(b.rect);
+        }
+    }
     Ok(out)
+}
+
+/// The blocks a page's masks of `rects` touch (each filled with the
+/// pipeline's 4 px margin), on a grid of `rows` x `cols` blocks.
+pub fn blocks_of(rects: &[[f64; 4]], rows: usize, cols: usize) -> Grid {
+    let mut g = Grid::new(rows, cols);
+    for r in rects {
+        let (c0, c1) = block_span(r[0] - 4.0, r[2] + 4.0, cols);
+        let (r0, r1) = block_span(r[1] - 4.0, r[3] + 4.0, rows);
+        for y in r0..r1 {
+            for x in c0..c1 {
+                g.set(y, x, true);
+            }
+        }
+    }
+    g
 }
 
 /// The stage-B finds of a page as the pipeline masks them, and their record.
@@ -1020,11 +1382,13 @@ pub fn decision_counts(decided: &[(NnBox, Decision)]) -> Value {
 /// §0's margin on one page: the blocks stage B blacks beyond the
 /// teacher's, whether every teacher block is still blacked (the union,
 /// never less), and whether the extra is within 5% of the teacher's.
-pub fn margin(teacher: &Grid, with_b: &Grid) -> (usize, bool, bool) {
+/// Blocks in `exempt` (`blocks_of` the page's agreed signatures) are not
+/// counted as extra.
+pub fn margin(teacher: &Grid, with_b: &Grid, exempt: &Grid) -> (usize, bool, bool) {
     let rows = teacher.rows.max(with_b.rows);
     let cols = teacher.cols.max(with_b.cols);
     let (t, b) = (teacher.resized(rows, cols), with_b.resized(rows, cols));
-    let extra = b.and_not(&t).count();
+    let extra = b.and_not(&t).and_not(&exempt.resized(rows, cols)).count();
     let kept = !t.and_not(&b).any();
     let within = extra as f64 <= MARGIN * t.count().max(1) as f64;
     (extra, kept, within)
@@ -1032,16 +1396,20 @@ pub fn margin(teacher: &Grid, with_b: &Grid) -> (usize, bool, bool) {
 
 /// Stage B on one page the pipeline publishes (`p`, read from `img`, the
 /// page as stored): what the networks read, and the boxes added as masks.
-pub fn second_opinion_page(c: &Checked, img: &Mat, p: &crate::pipeline::PageResult, templates: &[crate::templates::Template]) -> Result<(Value, Vec<Found>)> {
-    let Some(blocks) = p.blocks.as_ref() else { return Ok((json!({"skipped": "no blocks"}), vec![])) };
+/// Also gives the boxes of the finds that §0's margin doesn't count
+/// (`agreed_signatures`).
+pub fn second_opinion_page(c: &Checked, img: &Mat, p: &crate::pipeline::PageResult, templates: &[crate::templates::Template]) -> Result<(Value, Vec<Found>, Vec<[f64; 4]>)> {
+    let Some(blocks) = p.blocks.as_ref() else { return Ok((json!({"skipped": "no blocks"}), vec![], vec![])) };
     let read = with_nets(c, |n| n.read(img, c, &c.thresholds))?;
     let t = templates.iter().find(|t| t.name == p.template);
     let reference = t.map(|t| &t.image);
     let comments = comments_geometry(t, p.h.as_ref());
-    let decided = second_opinion(&read.boxes, blocks, &p.protected, img.rows(), img.cols(), comments, || visible_writing(img, reference, p.h.as_ref(), blocks))?;
+    let (decided, vis) = second_opinion_with(&read.boxes, blocks, &p.protected, img.rows(), img.cols(), comments, || visible_writing(img, reference, p.h.as_ref(), blocks))?;
     let (found, added) = finds(&decided);
-    let rec = json!({"m1": read.m1.to_value(), "field_boxes": decided.len(), "decisions": decision_counts(&decided), "added": added});
-    Ok((rec, found))
+    let agreed = agreed_signatures(&decided, vis.as_ref(), comments.0)?;
+    let rec = json!({"m1": read.m1.to_value(), "field_boxes": decided.len(), "decisions": decision_counts(&decided), "added": added,
+                     "agreed_signatures": agreed.len()});
+    Ok((rec, found, agreed))
 }
 
 /// Is the centre of `r` (x0, y0, x1, y1) inside `area` (x, y, w, h)?
@@ -1057,11 +1425,18 @@ pub fn centre_in(r: &[f64; 4], area: [i32; 4]) -> bool {
 pub fn ledger_record(m: &Value) -> Option<Value> {
     let b = m["settings"].get("nn_stage_b").filter(|v| !v.is_null());
     let c = m["review_settings"].get("local_review").filter(|v| !v.is_null());
-    if b.is_none() && c.is_none() {
+    let d = m["settings"].get("nn_stage_d").filter(|v| !v.is_null());
+    if b.is_none() && c.is_none() && d.is_none() {
         return None;
     }
     let models = |v: Option<&Value>| v.map(|v| v["models"].clone());
-    Some(json!({"stage_b": models(b), "local_review": models(c)}))
+    let mut r = json!({"stage_b": models(b), "local_review": models(c)});
+    // stage D: the models, and the pages they read (a held page published)
+    if let Some(d) = d {
+        let pages: Vec<Value> = m["pages"].as_array().into_iter().flatten().filter(|p| p.get("nn_stage_d").is_some()).map(|p| p["index"].clone()).collect();
+        r["stage_d"] = json!({"models": d["models"], "pages": pages});
+    }
+    Some(r)
 }
 
 // --- stage C: the local reviewer -----------------------------------------------------------------
@@ -1383,10 +1758,110 @@ mod tests {
         b.data = t.data.clone();
         b.set(9, 9, true);
         b.set(9, 8, true); // 2 more: 5% of 40
-        assert_eq!(margin(&t, &b), (2, true, true));
+        let none = Grid::new(10, 10);
+        assert_eq!(margin(&t, &b, &none), (2, true, true));
         b.set(9, 7, true);
-        assert_eq!(margin(&t, &b), (3, true, false));
+        assert_eq!(margin(&t, &b, &none), (3, true, false));
         b.set(0, 0, false);
-        assert!(!margin(&t, &b).1);
+        assert!(!margin(&t, &b, &none).1);
+    }
+
+    #[test]
+    fn agreed_signatures_are_not_counted_toward_the_margin() {
+        let mut t = Grid::new(20, 20);
+        for c in 0..20 {
+            t.set(0, c, true); // 20 blocks: 5% is one block
+        }
+        let mut b = Grid::new(20, 20);
+        b.data = t.data.clone();
+        // a signature box of 40 x 16 px at (80, 80): blacked with its 4 px
+        let sig = [80.0, 80.0, 120.0, 96.0];
+        let g = blocks_of(&[sig], 20, 20);
+        assert_eq!(g.count(), 7 * 4); // x 76..124 -> blocks 9..16, y 76..100 -> 9..13
+        for r in 0..20 {
+            for c in 0..20 {
+                if g.get(r, c) {
+                    b.set(r, c, true);
+                }
+            }
+        }
+        assert_eq!(margin(&t, &b, &Grid::new(20, 20)), (28, true, false));
+        assert_eq!(margin(&t, &b, &g), (0, true, true));
+        // anything else added still counts
+        b.set(19, 19, true);
+        b.set(19, 18, true);
+        assert_eq!(margin(&t, &b, &g), (2, true, false));
+        // and the pipeline's blocks must all stay black
+        b.set(0, 0, false);
+        assert!(!margin(&t, &b, &g).1);
+    }
+
+    #[test]
+    fn only_signatures_both_readings_take_for_one_are_agreed() {
+        let bx = |class: &str, rect: [f64; 4]| NnBox { class: class.to_string(), rect, score: 0.9 };
+        // a visible page with one long joined stroke at (100..300, 100..120)
+        let mut v = crate::util::zeros_u8(400, 400).unwrap();
+        imgproc::line(&mut v, core::Point::new(100, 110), core::Point::new(300, 118), core::Scalar::all(255.0), 3, imgproc::LINE_8, 0).unwrap();
+        imgproc::line(&mut v, core::Point::new(100, 118), core::Point::new(300, 104), core::Scalar::all(255.0), 3, imgproc::LINE_8, 0).unwrap();
+        let decided = vec![
+            (bx("signature", [90.0, 95.0, 310.0, 125.0]), Decision::Added),
+            (bx("signature", [10.0, 300.0, 80.0, 330.0]), Decision::Added), // nothing there: the rules don't agree
+            (bx("id_number", [90.0, 95.0, 310.0, 125.0]), Decision::Added),
+            (bx("signature", [200.0, 200.0, 260.0, 230.0]), Decision::CommentsSignature),
+            (bx("signature", [200.0, 250.0, 260.0, 280.0]), Decision::CommentsOneReading),
+        ];
+        let a = agreed_signatures(&decided, Some(&v), TEXT_H).unwrap();
+        assert_eq!(a, vec![[90.0, 95.0, 310.0, 125.0], [200.0, 200.0, 260.0, 230.0]]);
+        // with no visible writing computed, only the comments' agreed ones
+        let a = agreed_signatures(&decided, None, TEXT_H).unwrap();
+        assert_eq!(a, vec![[200.0, 200.0, 260.0, 230.0]]);
+    }
+
+    #[test]
+    fn m3_tiles_own_every_pixel_once_as_python() {
+        // m3.starts(1000), m3.owned(...)
+        assert_eq!(m3_starts(1000), vec![0, 448, 488]);
+        assert_eq!(m3_owned(&m3_starts(1000), 1000), vec![(0, 480), (480, 724), (724, 1000)]);
+        assert_eq!(m3_starts(300), vec![0]);
+        for (w, h) in [(300usize, 200usize), (513, 1000), (1654, 2339)] {
+            let mut own = vec![0u8; w * h];
+            for (t, o) in m3_tiles(w, h) {
+                assert!(t[0] <= o[0] && o[2] <= t[2] && t[1] <= o[1] && o[3] <= t[3]);
+                for y in o[1]..o[3] {
+                    for x in o[0]..o[2] {
+                        own[y * w + x] += 1;
+                    }
+                }
+            }
+            assert!(own.iter().all(|&v| v == 1), "{w} x {h}");
+        }
+        // a tile's hash: its bits, then w and h little-endian
+        let bits = [1u8, 2, 0, 0, 0, 6];
+        let mut h = Sha256::new();
+        h.update(bits);
+        h.update(3u32.to_le_bytes());
+        h.update(2u32.to_le_bytes());
+        assert_eq!(m3_tile_sha(&bits, 3, 2), hex::encode(h.finalize()));
+    }
+
+    #[test]
+    fn m4_strip_and_decode_as_python() {
+        // m4.strip_box([100, 50, 300, 90], 1000, 1000) == (88, 46, 312, 94)
+        assert_eq!(m4_strip_box(&[100.0, 50.0, 300.0, 90.0], 1000, 1000), [88, 46, 312, 94]);
+        assert_eq!(m4_strip_box(&[0.0, 0.0, 50.0, 20.0], 40, 30), [0, 0, 40, 22]);
+        assert_eq!((m4_strip_w(224, 48), m4_strip_w(2000, 48), m4_strip_w(10, 96)), (224, M4_MAX_W, 5));
+        // two characters touching, cut at 11 (12 is within 2 of it), a
+        // third, and a speck of 2 columns dropped
+        let mut pi = vec![0f32; 40];
+        let mut pc = vec![0f32; 40];
+        pi[2..20].iter_mut().for_each(|v| *v = 0.9);
+        pc[11] = 0.8;
+        pc[12] = 0.7;
+        pi[24..30].iter_mut().for_each(|v| *v = 0.9);
+        pi[34..36].iter_mut().for_each(|v| *v = 0.9);
+        let slots = m4_decode(&pi, &pc);
+        assert_eq!(slots, vec![(2, 11), (12, 20), (24, 30)]);
+        assert_eq!(m4_to_page(&slots[..1], [100, 0, 180, 48], 40), vec![[104.0, 122.0]]);
+        assert!(m4_plausible("id_number", 8) && !m4_plausible("id_number", 10) && m4_plausible("phone_number", 10) && !m4_plausible("signature", 8));
     }
 }
