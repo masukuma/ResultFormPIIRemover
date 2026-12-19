@@ -41,6 +41,20 @@ The rules that settle (each named in the report):
   rules would hide shows). For kind 2, a teacher field with no writing
   under it (hidden whole, or a column hidden for safety) is settled: the
   student is right not to see a field there;
+- *the comments box* (the owner's decision of 19 December 2026: mask
+  signatures only; comment text stays readable): a student signature box
+  with writing showing, at least half inside the student's comments box or
+  the template's comments area, is read twice. The model takes it for a
+  signature unless the comments rule reads it as the comments' writing (at
+  least half covered by `comment_text` boxes, the best scoring higher than
+  the signature); the rules take it for a signature when the writing
+  showing in it has the pipeline's shape of a signature in the comments
+  (DESIGN.md, "Comments on a templated form": a joined stroke at least 1.4
+  text heights wide that isn't a straight line, and fewer than 8
+  letter-sized pieces; `rules_signature`). Both: a signature, masked as any
+  other (kind 1, settled for the student: stage B adds it, and today's
+  output shows it). Neither: the comments' writing (kind 1, settled).
+  One only: flagged (kind 1), and stage B leaves it as it is;
 - *alignment*: the template the teacher aligned passed the alignment gate
   (score, inliers) and fixes the page's printing and turn: an M1 answer
   that differs is the student's error (kind 3, settled);
@@ -79,6 +93,7 @@ NOTHING = 0.02   # share of a box blacked under which nothing is masked there
 BLOCK = 8
 MARGIN = 0.05   # §0: no more than 5% more blacked blocks on a page
 GATE_SHARE = 0.005  # §6: disagreements below 0.5% of fields
+TEXT_H = 34.6       # Form 34A's printed text height in its reference (template.yaml `text_h`)
 
 
 def dark_ink(rgb):
@@ -235,6 +250,42 @@ class Page:
         glyphs = [s for s in st[1:] if s[3] >= tall and s[4] > 30]
         return px, len(glyphs)
 
+    def _scale(self):
+        H = (((self.mp or {}).get("alignment") or {}).get("H"))
+        if not H:
+            return None
+        A = np.array(H, np.float64)
+        return float(abs(np.linalg.det(A[:2, :2] / A[2, 2])) ** 0.5)
+
+    def text_height(self):
+        """The comments' text height on this page, px: the template's
+        `text_h` at the alignment's scale (Form 34A's at 1:1 otherwise)."""
+        tname = (self.mp or {}).get("template")
+        th = getattr(self.refs, "text_h", {}).get(tname, TEXT_H)
+        s = self._scale()
+        return th * (s if s else 1.0)
+
+    def comments_area(self):
+        """The template's comments area placed by the alignment (x0, y0,
+        x1, y1), or None."""
+        tname = (self.mp or {}).get("template")
+        r = getattr(self.refs, "comments", {}).get(tname)
+        H = (((self.mp or {}).get("alignment") or {}).get("H"))
+        if not r or not H:
+            return None
+        c = np.array([[r[0], r[1], 1], [r[0] + r[2], r[1], 1], [r[0], r[1] + r[3], 1], [r[0] + r[2], r[1] + r[3], 1]], np.float64).T
+        p = np.array(H, np.float64) @ c
+        p = p[:2] / p[2]
+        return [float(p[0].min()), float(p[1].min()), float(p[0].max()), float(p[1].max())]
+
+    def rules_signature(self, b, visible=True):
+        """`rules_signature` on the writing showing in box `b`."""
+        x0, y0, x1, y1 = (int(round(v)) for v in b)
+        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(self.w, x1), min(self.h, y1)
+        if x1 <= x0 or y1 <= y0:
+            return False, 0.0, 0
+        return rules_signature(self.pen(visible)[y0:y1, x0:x1], self.text_height())
+
     def ring_intact(self, circle):
         """No blacked block crosses the ring (radius 0.8 to 1.05), other than
         the field bands the stamp rule hides across a stamp."""
@@ -263,7 +314,41 @@ def teacher_boxes(labels, cls):
 
 def student_boxes(line, thresholds, classes):
     th = dict(zip(models.CLASSES, thresholds))
-    return [b for b in line["m2"] if b["class"] in classes and b["score"] >= th[b["class"]]]
+    return [b for b in line["m2"] if b["class"] in classes and b["score"] >= th.get(b["class"], 2.0)]
+
+
+def inside(b, o):
+    """Share of box `b` inside box `o`."""
+    ix = max(0.0, min(b[2], o[2]) - max(b[0], o[0]))
+    iy = max(0.0, min(b[3], o[3]) - max(b[1], o[1]))
+    return ix * iy / max(area(b), 1e-6)
+
+
+def in_comments(sig, boxes, area=None):
+    """Is a signature box in the comments box: at least half inside one of
+    the student's comments boxes, or inside the template's comments area
+    (`area`, x0, y0, x1, y1, as the alignment places it)?"""
+    if sig["class"] != "signature":
+        return False
+    if area is not None and inside(sig["box"], area) >= 0.5:
+        return True
+    return any(b["class"] == "comments" and inside(sig["box"], b["box"]) >= 0.5 for b in boxes)
+
+
+def comment_writing(sig, boxes, area=None):
+    """The model's reading in the comments box (milestone 4; `nn::comment_writing`
+    in Rust): a signature box in the comments box (`in_comments`), at least
+    half covered by the student's `comment_text` boxes, the best of which
+    scores higher than the signature, is the comments' writing: the model
+    doesn't take it for a signature. Comment text stays readable (the
+    owner's decision); a signature is masked when the rules take it for one
+    too (`rules_signature`)."""
+    if not in_comments(sig, boxes, area):
+        return False
+    texts = [b for b in boxes if b["class"] == "comment_text" and inside(sig["box"], b["box"]) > 0]
+    covered = min(1.0, sum(inside(sig["box"], t["box"]) for t in texts))
+    best = max([t["score"] for t in texts], default=0.0)
+    return covered >= 0.5 and best > sig["score"]
 
 
 def match(tb, sb, same_class=True):
@@ -311,6 +396,10 @@ def compare_page(line, labels, page, thresholds):
     # fields
     tf = teacher_fields(labels)
     sf = student_boxes(line, thresholds, FIELDS)
+    sb_all = student_boxes(line, thresholds, ("signature", "comments", "comment_text"))
+    com_area = page.comments_area()
+    for k in ("both", "neither", "model_only", "rules_only"):
+        agree["comments_" + k] = 0
     ut, us = match(tf, sf)
     agree["fields_matched"] = len(ut)
     agree["teacher_fields"] = len(tf)
@@ -363,6 +452,21 @@ def compare_page(line, labels, page, thresholds):
         else:
             leak = glyphs >= (8 if s["class"] == "phone_number" else 5)
         empty_cell = any(b.get("empty") and b.get("class") == s["class"] and iou(b["box"], s["box"]) >= OVERLAP for b in labels.get("boxes", []))
+        if leak and in_comments(s, sb_all, com_area):
+            # the comments box: a signature is masked when the model and
+            # the rules both take it for one; comment text stays readable
+            model = not comment_writing(s, sb_all, com_area)
+            rules, stroke, letters = page.rules_signature(s["box"])
+            kw = dict(cls=s["class"], student_box=s["box"], score=s["score"], ink_px=px, model_signature=model, rules_signature=rules,
+                      stroke_text_heights=stroke, letters=letters)
+            if model and rules:
+                add(1, "comments_signature", True, "signature in the comments (model and rules)", for_student=True, **kw)
+            elif not model and not rules:
+                add(1, "comment_writing", True, "comments' writing", **kw)
+            else:
+                add(1, "comments_one_reading", False, None, **kw)
+            agree["comments_" + ("both" if model and rules else "neither" if not (model or rules) else "model_only" if model else "rules_only")] += 1
+            continue
         add(1, "possible_leak" if leak else "no_writing_by_leak_check", not leak, None if leak else "leak check",
             cls=s["class"], student_box=s["box"], score=s["score"], ink_px=px, marks=glyphs, on_empty_cell=empty_cell)
 
@@ -411,17 +515,19 @@ def compare_page(line, labels, page, thresholds):
         stamp_bands |= page.blacked_blocks([e[0], e[1], e[0] + e[2], e[1] + e[3]])
     agree["teacher_blocks"] = len(tb)
     agree["teacher_blocks_in_student_fields"] = len(tb & cov)
-    # stages B-D add the student's kind-1 boxes as masks: the blocks the
-    # flagged ones would black at most (each box whole), against §0's margin
+    # stage B adds the student's kind-1 boxes as masks: the flagged ones
+    # outside the comments box and the comments' signatures both readings
+    # take for one; the blocks they would black at most (each box whole),
+    # against §0's margin
     extra = set()
     for d in out:
-        if d["kind"] == 1 and not d["settled"]:
+        if d["kind"] == 1 and d["type"] in ("possible_leak", "comments_signature"):
             b = d["student_box"]
             c0, c1 = int(b[0] // BLOCK), int(-(-b[2] // BLOCK))
             r0, r1 = int(b[1] // BLOCK), int(-(-b[3] // BLOCK))
             extra |= {(r, c) for r in range(r0, r1) for c in range(c0, c1)}
     extra -= tb
-    agree["flagged_kind1_extra_blocks"] = len(extra)
+    agree["stage_b_extra_blocks"] = len(extra)
     agree["pages_over_margin"] = 1 if extra and len(extra) > MARGIN * max(len(tb), 1) else 0
     return out, agree
 
@@ -457,13 +563,81 @@ def manifests_by_source(dirs):
     return out
 
 
+class Refs(dict):
+    """Each template's print (its reference's dark ink), with its text
+    height (`text_h`) and its comments area (`free_text` named comments,
+    x, y, w, h), both in the reference's pixels."""
+
+    def __init__(self):
+        super().__init__()
+        self.text_h, self.comments = {}, {}
+
+
+def template_values(path):
+    """`text_h` and the comments area from a template.yaml, read as plain
+    text (two keys of a known shape; no YAML library needed)."""
+    import re
+    text_h, comments = None, None
+    try:
+        s = open(path, encoding="utf-8").read()
+    except OSError:
+        return None, None
+    m = re.search(r"^text_h:\s*([0-9.]+)", s, re.M)
+    if m:
+        text_h = float(m.group(1))
+    m = re.search(r"^free_text:\s*\n(?:\s+-.*\n|\s+\w.*\n)*?\s+-\s*name:\s*comments\s*\n\s+rect:\s*\[([^\]]+)\]", s, re.M)
+    if m:
+        comments = [float(v) for v in m.group(1).split(",")]
+    return text_h, comments
+
+
 def references(templates, names):
-    refs = {}
+    refs = Refs()
     for n in names:
         p = os.path.join(templates, n, "reference.png")
         if os.path.exists(p):
             refs[n] = dark_ink(pre.read(p))
+        th, com = template_values(os.path.join(templates, n, "template.yaml"))
+        if th:
+            refs.text_h[n] = th
+        if com:
+            refs.comments[n] = com
     return refs
+
+
+def rules_signature(sub, h):
+    """Do the rules take the writing `sub` (a box's visible writing, bool)
+    for a signature? The pipeline's test for a signature in the comments
+    (DESIGN.md, "Comments on a templated form"; `generic::free_signatures`
+    in strict mode), on the box: after a 2x2 opening, its pieces (8-
+    connected, at least 20 px at a 34 px text height) hold a joined stroke
+    at least 1.4 text heights wide that isn't a straight line (a straight
+    line: its rotated box at most a quarter of a text height thick and at
+    least two long), and fewer than 8 letter-sized pieces (at most one text
+    height wide and 1.4 tall). OCR's reading, which the pipeline also asks,
+    is not repeated. Returns (signature, widest stroke in text heights,
+    letters)."""
+    sub = cv2.morphologyEx(sub.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    if not sub.any():
+        return False, 0.0, 0
+    n, lab, st, _ = cv2.connectedComponentsWithStats(sub, connectivity=8)
+    min_px = 20.0 * (h / 34.0) ** 2
+    stroke, letters = 0, 0
+    for j in range(1, n):
+        x, y, w, hh, a = (int(v) for v in st[j])
+        if a < min_px:
+            continue
+        if w <= 1.0 * h and hh <= 1.4 * h:
+            letters += 1
+        if w <= stroke:
+            continue
+        ys, xs = np.nonzero(lab[y:y + hh, x:x + w] == j)
+        if len(xs) >= 10:
+            (_, _), (rw, rh), _ = cv2.minAreaRect(np.stack([xs, ys], 1).astype(np.float32))
+            if min(rw, rh) <= 0.25 * h and max(rw, rh) >= 2.0 * h:
+                continue
+        stroke = w
+    return bool(stroke >= 1.4 * h and letters < 8), round(stroke / h, 2), letters
 
 
 def run(shadow, datasets, manifest_dirs, templates, run_dir, out_dir, trained=None):
@@ -487,7 +661,7 @@ def run(shadow, datasets, manifest_dirs, templates, run_dir, out_dir, trained=No
     tot = {"pages": 0, "published": 0, "held": 0, "no_manifest": 0}
     agg = {}
     held_fields = {"pages": 0, "pages_with_student_fields": 0, "student_fields": 0}
-    pages_k1 = {"published_with_kind1": 0, "published_with_kind1_flagged": 0}
+    pages_k1 = {"published_with_kind1": 0, "published_with_kind1_flagged": 0, "published_with_comments_signature": 0}
     by_group = {}
     for line in lines:
         ds = dss.get(line["dataset"])
@@ -513,8 +687,11 @@ def run(shadow, datasets, manifest_dirs, templates, run_dir, out_dir, trained=No
         ds_list, ag = compare_page(line, labels, page, thresholds)
         group = "trained" if line["id"] in trained else ("held_out_constituency" if line.get("split") in ("val", "test") else "not_trained")
         g = by_group.setdefault(group, {"pages": 0, "kinds": {}, "flagged": {}, "teacher_fields": 0, "student_fields": 0, "fields_matched": 0,
-                                        "teacher_blocks": 0, "teacher_blocks_in_student_fields": 0, "pages_all_blocks_covered": 0})
+                                        "teacher_blocks": 0, "teacher_blocks_in_student_fields": 0, "pages_all_blocks_covered": 0,
+                                        "pages_over_margin": 0, "pages_with_kind1_flagged": 0})
         g["pages"] += 1
+        g["pages_over_margin"] += ag["pages_over_margin"]
+        g["pages_with_kind1_flagged"] += 1 if any(d["kind"] == 1 and not d["settled"] for d in ds_list) else 0
         for k in ("teacher_fields", "student_fields", "fields_matched", "teacher_blocks", "teacher_blocks_in_student_fields"):
             g[k] += ag[k]
         g["pages_all_blocks_covered"] += 1 if ag["teacher_blocks"] == ag["teacher_blocks_in_student_fields"] else 0
@@ -525,6 +702,8 @@ def run(shadow, datasets, manifest_dirs, templates, run_dir, out_dir, trained=No
             pages_k1["published_with_kind1"] += 1
             if any(not d["settled"] for d in k1):
                 pages_k1["published_with_kind1_flagged"] += 1
+            if any(d["type"] == "comments_signature" for d in k1):
+                pages_k1["published_with_comments_signature"] += 1
         station = ((labels["page"].get("kiems") or {}).get("station"))
         for d in ds_list:
             d.update({"page": line["id"], "station": station, "group": group, "split": line.get("split")})
@@ -572,7 +751,8 @@ def summarise(report, tot, agg, held_fields, pages_k1, by_group, thresholds):
             "teacher_mask_recall_by_boxes": {"teacher_blocks": agg.get("teacher_blocks", 0), "in_student_field_boxes": agg.get("teacher_blocks_in_student_fields", 0),
                                              "share": round(agg.get("teacher_blocks_in_student_fields", 0) / agg["teacher_blocks"], 4) if agg.get("teacher_blocks") else None},
             "kind1_pages": pages_k1, "held_pages_student_fields": held_fields, "by_group": by_group,
-            "flagged_kind1_extra_blocks": agg.get("flagged_kind1_extra_blocks", 0), "pages_over_margin": agg.get("pages_over_margin", 0)}
+            "stage_b_extra_blocks": agg.get("stage_b_extra_blocks", 0), "pages_over_margin": agg.get("pages_over_margin", 0),
+            "comments": {k: agg.get("comments_" + k, 0) for k in ("both", "neither", "model_only", "rules_only")}}
 
 
 STAGES = ("B", "C", "D", "E")
@@ -587,10 +767,12 @@ def gate(summary, stage, previous=None):
 
     - kind 1, from stage B (the student's boxes are added as masks): a
       false find. Flagged kind-1 boxes must be under 0.5% of the student's
-      field boxes, and on no page may the blocks they would black exceed
-      §0's 5% margin; a kind-1 box settled against the student by the
-      results-region or stamp rule is never masked (the protected-region
-      gate drops it) and is reported as collateral;
+      field boxes, and on no page may the blocks stage B would add (the
+      flagged boxes outside the comments box and the comments' signatures
+      both readings take for one, each box whole) exceed §0's 5% margin; a
+      kind-1 box settled against the student by the results-region or
+      stamp rule is never masked (the protected-region gate drops it) and
+      is reported as collateral;
     - kind 3, from stage D (M1 classifies held pages): a wrong page class,
       turn, stamp or region, under 0.5% of pages;
     - kinds 2 and 4, at stage E (a miss is a leak): misses; the same-results
@@ -625,6 +807,24 @@ def gate(summary, stage, previous=None):
     return {"stage": stage, "kinds_counted": counted, "checks": checks, "pass": all(c["pass"] for c in checks.values())}
 
 
+def group_summary(summary, groups):
+    """The counts a gate reads, over some of the report's page groups
+    (`trained`, `held_out_constituency`, `not_trained`): the gate on the
+    pages a round did not train on."""
+    out = {"kinds": {}, "fields": {"union_of_both_sides": 0, "student": 0}, "pages": {"published": 0}, "pages_over_margin": 0}
+    for name in groups:
+        g = (summary.get("by_group") or {}).get(name)
+        if not g:
+            continue
+        out["pages"]["published"] += g["pages"]
+        out["pages_over_margin"] += g.get("pages_over_margin", 0)
+        out["fields"]["union_of_both_sides"] += g["teacher_fields"] + g["student_fields"] - g["fields_matched"]
+        out["fields"]["student"] += g["student_fields"]
+        for k, v in g["flagged"].items():
+            out["kinds"].setdefault(k, {"flagged": 0})["flagged"] += v
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python3 -I nn/run.py rfpii_nn.disagree", description=__doc__.split("\n\n")[0])
     ap.add_argument("--shadow", required=True)
@@ -633,9 +833,14 @@ def main(argv=None):
     ap.add_argument("--templates", required=True)
     ap.add_argument("--models", required=True, help="the run whose M2 thresholds apply")
     ap.add_argument("--trained", help="a data list (m2_data_list.txt): its pages are marked as trained on")
+    ap.add_argument("--previous", help="the previous round's summary.json: the gates' not-worse-than-last-round check")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     cv2.setNumThreads(1)
+    previous = None
+    if a.previous:
+        with open(a.previous, encoding="utf-8") as f:
+            previous = json.load(f)
     trained = set()
     if a.trained:
         with open(a.trained, encoding="utf-8") as f:
@@ -644,7 +849,11 @@ def main(argv=None):
                 if len(parts) == 2:
                     trained.add(parts[1])
     s = run(a.shadow, a.dataset, a.manifests, a.templates, a.models, a.out, trained)
-    s["gates"] = {st: gate(s, st) for st in STAGES}
+    s["gates"] = {st: gate(s, st, previous) for st in STAGES}
+    untrained = [g for g in (s.get("by_group") or {}) if g != "trained"]
+    if a.trained and untrained:
+        gs = group_summary(s, untrained)
+        s["gates_untrained"] = {"groups": untrained, "pages": gs["pages"]["published"], "gates": {st: gate(gs, st) for st in STAGES}}
     fd = os.open(os.path.join(a.out, "summary.json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(s, f, indent=1, default=_plain)

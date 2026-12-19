@@ -385,6 +385,31 @@ and the IEBC logo in the protected header is settled as the teacher's; a
 field both see whose student box, grown by a block, covers every block the
 teacher blacked in it differs only in extent, and is settled.
 
+Milestone 4 adds **the comments box's policy** (the owner's decision of 19
+December 2026: mask signatures only; comment text stays readable). A
+student signature box with writing showing, at least half inside the
+student's comments box or the template's comments area, is read twice
+(`rfpii_nn/disagree.py`, `nn::second_opinion` and `nn::review` in Rust):
+
+- **the model's reading**: a signature, unless the comments rule reads it
+  as the comments' writing: at least half covered by the student's
+  `comment_text` boxes (M2's tenth class, learnt from the pen of
+  synthetic pages), the best of which scores higher than the signature;
+- **the rules' reading**: a signature when the writing showing in the box
+  has the shape the pipeline asks of a signature in the comments (DESIGN.md,
+  "Comments on a templated form"): a joined stroke at least 1.4 text
+  heights wide that isn't a straight line, and fewer than 8 letter-sized
+  pieces, at the template's text height on the page. OCR's reading, which
+  the pipeline also asks, is not repeated.
+
+Both readings a signature: it is masked, as a signature anywhere else is;
+the disagreement is settled for the student (today's output shows a
+signature the policy hides, which the round's report lists for the owner),
+stage B adds it and the local review keeps it as a find. Neither: the
+comments' writing, settled, and left readable. Only one: it stays a
+flagged kind-1 disagreement, as before the decision, and stage B and the
+local review leave it as it is.
+
 **How flagged disagreements count against a gate** (proposed by milestone
 3; `disagree.gate`). A flagged disagreement is one no rule settled, and no
 one will, so a gate counts every one against the student, as the error that
@@ -393,8 +418,10 @@ would do the most harm at the stage it guards:
 - **kind 1, from stage B** (the student's boxes are added as masks): a
   false find, a mask with nothing to hide under it. Flagged kind-1 boxes
   must be under 0.5% of the student's field boxes on the shadow sample, and
-  on no page may the blocks they would black (each box whole, an upper
-  bound) exceed §0's margin of 5% more blacked blocks. A kind-1 box the
+  on no page may the blocks stage B would add (the flagged boxes outside
+  the comments box and the comments' signatures both readings take for one,
+  each box whole, an upper bound) exceed §0's margin of 5% more blacked
+  blocks. A kind-1 box the
   results-region or stamp rule settled against the student is never masked
   (stage B drops any box the protected-region gate would refuse) and is
   reported as collateral;
@@ -449,8 +476,23 @@ says for a single leak (remediation, and an incident once released).
 ## 7. Promotion: what the network is trusted to do, stage by stage
 
 Each stage is a setting, can be turned off at once, and needs the
-targets of §6.2 met on the gold set and a sample of live output checked by
-a person. A version made by weight-space programming is promoted by the
+targets of §6.2 met on the gold set and a check of its output. With no
+reviewers, the owner decided on 19 December 2026 that **planted-leak
+tests** replace a person's look at live output for stages B and C
+(`rfpii_nn/promote.py`): known leaks are planted locally on held-out real
+redacted pages (pages of constituencies no network or reviewer trained on;
+a mask the teacher made undone or cut back on a copy, kept as a leak only
+where the leak check then reads writing), and **every one must be found**,
+by stage B's additions for B and by the local review for C, with at least
+199 of them (the 95% lower bound on the recall, 0.05^(1/n) with all n
+found, then reaches 0.985, the recall at which HARNESS.md §8's leak-rate
+bound still holds: §12, milestone 4); together with §6.2's targets on the
+gold set and the flagged-disagreement rule below, on all the shadow's
+pages and on those of constituencies the round never trained on. No
+person looks. A version is registered at B or C only when this gate
+passes, and `rfpii` keeps the setting off unless asked for (and refuses a
+version registered below the stage asked). Stages D and E still need a
+person's check of live output. A version made by weight-space programming is promoted by the
 same gate as a trained one, never on the language model's word: it can
 find and repair faults but cannot certify a network (§5). Stage E also
 needs every shortcut test (§5) passed, and every flag of the reading
@@ -1068,6 +1110,357 @@ disagreements, and so whether any of the 16 kind-1 pages outside the
 comments box leaks (the owner's, in the viewer); M1 and M2 at full size;
 the 2013 and Form 34B data, which would have to be fetched again.
 
+### Milestone 4: rounds to stage B and C, the local reviewer
+
+Built (19 December 2026), as nn/README.md describes ("Milestone 4"):
+
+- **Rounds from the last round's weights** (`train --init`): a network
+  grown by a class keeps its old rows; M2 at §2's **1,280 px**; teacher B's
+  published pages in training beside A's; 400 synthetic **Form 34B results
+  pages** for M1 (where all of S_0's errors were); the disagreement report
+  against the round before (`disagree --previous`), and the gate over the
+  pages of constituencies the round never trained on as well as over all.
+- **The comments box**: the comments' handwriting as a class of M2's own
+  (`comment_text`, learnt from the pen of synthetic pages, as real pages
+  are labelled without it), and the owner's policy of §6.3: a signature in
+  the comments box is masked where the model and the rules (DESIGN.md's
+  shape test) both take it for one, the comments' writing stays readable,
+  and a box only one of them calls a signature stays a flagged kind 1.
+- **The Rust loader** (`rust/src/nn.rs`): M1, M2 and R1 from a model
+  folder, through ONNX Runtime as the OCR is. Each ONNX file's SHA-256 must
+  be a version of its model in `nn/registry.json`, compiled into the
+  binary; any other file is refused, and so is a version registered below
+  the stage asked, unless `--nn-unpromoted` says the run only measures it.
+  M2's input size, classes and thresholds come from the registry, not from
+  the folder. The pre-processing ports `pre.py`; a golden-vector test
+  (`rust/tests/nn_golden.rs`) checks every input tensor against Python's
+  byte for byte, and, when the weights are present, the models' outputs
+  within a stated tolerance (two synthetic pages, committed; the weights
+  are not; without them the test says it skipped the outputs).
+- **Stage B** (`redact --nn-stage-b`, the job file's
+  `networks.second_opinion`; off by default): on each page the pipeline
+  publishes, M2's field boxes over writing the pipeline left visible are
+  masked too (the union, never less), except where the protected-region
+  gate or a stamp says no; in the comments box only a signature both
+  readings of §6.3 take for one is added; every block the pipeline
+  blacked must still be black, and a page whose added blocks pass §0's 5%
+  margin is held for a person. The manifest records each page's decisions
+  and finds (`nn`, `nn_found`) and the ledger the models, versions and
+  SHA-256s, so `verify --rerun` replays the finds and reproduces the form.
+- **Stage C** (`redact --vlm-audit --local-review`,
+  `networks.local_review`; off by default): the local review in the cloud
+  review's place, in `redact` and in the job's review of risky pages and
+  its leak-rate sample, which stays. It finds the fields with M2 on the
+  published page at lower thresholds and checks each field's crop with
+  **R1**, a 0.25 M-parameter CNN (`rfpii_nn/review.py`); a find becomes a
+  spot mask and the page is reviewed again. In the comments box a find is
+  kept only where both readings take it for a signature, as stage B does.
+  Nothing leaves the machine.
+- **R1's data**: crops of redacted synthetic pages (`dataset synth
+  --redacted`, labelled by what each field's ink shows) and of real pages
+  T0 published, rebuilt from its blacked blocks, with leaks planted on a
+  copy, locally: one to three masks per page undone or cut back, kept as a
+  leak only where the leak check then reads writing.
+- **Repair tools for M2** (`rfpii_nn/m2wsp.py`): milestone 2's printer,
+  probe, try and diff over M2's programmable part (the head's last layer,
+  biases and thresholds: 340 numbers), a session with the local language
+  model, and `apply`, which makes the repaired version S_k' for the next
+  round to train from.
+- **The registry and cards** for every version (`nn/registry.json`,
+  `nn/cards/`), each at the stage the gate gives, and a resumable driver
+  (milestone 3's, with a restart's steps in the work folder).
+
+**The data.** Round 1 trained on 6,704 pages: 4,718 real pages T0
+published, from the training constituencies of both samples (round 0 used
+A's alone), and 1,986 synthetic (round 0's, the 400 results pages, and
+redacted pages); 400 pages validated M2 and 686 M1. The gold set, the
+reference set and the constituencies held out for validation and test
+stayed out of training (`gold.Exclusion`). Stage B and C were run in `rfpii`
+itself on the **535 test documents** of both samples (the test
+constituencies: no network or reviewer trained on them), extracted for the
+runs and deleted after; T0 publishes 436 of them.
+
+**The owner's decisions** (19 December 2026, during the milestone; §13):
+planted-leak tests in place of a person's check for B and C (§7,
+`rfpii_nn/promote.py`), and, in the comments box, a signature masked only
+where the model and the rules both take it for one (§6.3, DESIGN.md). Both
+were built into the report, stage B and the local review the same day, and
+rounds 0 and 1 measured again under them; the numbers below are under the
+policy unless said.
+
+**Round 1, the student S_1.** M1 and M2 from S_0's weights, M2 at 1,280 px
+with its tenth class (models: `nn/cards/m1-s1.md`, `m2-s1.md`):
+
+| | M1, page classifier | M2, field detector |
+|---|---|---|
+| size | 0.59 M parameters, 2.4 MB as ONNX | 1.15 M parameters, 4.6 MB as ONNX |
+| input | 384 px square | 1,280 px on the long side (S_0: 768) |
+| training, from S_0 | 1,047 steps, 13.5 minutes | 3,600 steps, 118 minutes |
+| ONNX against PyTorch | largest difference 9.5e-6; same answers | 1.5e-3 (logits); same boxes |
+
+**Scores on the gold set** (§6.2; fields at IoU 0.3, recall with precision
+in brackets, on the 197 synthetic pages T0 published):
+
+| | T0 | S_0 | S_1 | S_2 | target |
+|---|---|---|---|---|---|
+| signatures | 0.940 (0.786) | 0.920 (0.908) | 0.953 (0.927) | 0.957 (0.940) | ≥ T0 |
+| ID numbers | 0.785 (0.728) | 0.963 (0.954) | 0.975 (0.984) | 0.986 (0.971) | ≥ T0 and ≥ 0.99 |
+| phone numbers | 0.957 (0.796) | 0.957 (0.972) | 0.977 (0.972) | 0.977 (0.977) | ≥ T0 and ≥ 0.99 |
+| the 46 Form 34A pages T0 published: signature, ID, phone | 0.838, 0.863, 0.919 | 0.912, 0.978, 0.903 | 0.947, 0.957, 0.936 | 0.947, 0.971, 0.936 | |
+| all 300 pages, held ones included: signature, ID, phone | | 0.929, 0.965, 0.956 | 0.953, 0.974, 0.974 | 0.958, 0.984, 0.978 | |
+| page class and turn, all 300 pages | 0.723 | 0.960 (12 wrong) | 0.980 (6 wrong) | 0.980 (M1 of S_1) | ≥ 0.995 |
+| collateral: names touched, of 785 | 2 | 11 | 5 | 9 | ≤ T0 |
+| collateral: results regions touched, of 483 | 0 | 0 | 0 | 0 | ≤ T0 |
+| reference set (247 real pages), against T0: signature, ID, phone | (reference) | 0.729, 0.878, 0.858 | 0.764, 0.879, 0.865 | 0.766, 0.880, 0.863 | |
+| time per page, one core, median (M2 of it) | 1.95 s (4 cores) | 0.119 s (72 ms) | 0.247 s (169 ms) | 0.240 s (173 ms) | < 2 s |
+| repeatability, 500 pages read again | | identical | identical | identical | identical |
+
+M2 at 1,280 px reads a page in about 170 ms on one core, more than twice
+S_0's time at 768 px, and well inside the budget. M1's 6 errors are the
+rarest Form 34B results printing (3 of its 4 pages) and 3 Form 34B block
+pages; the 400 synthetic results pages halved its errors but not past the
+target.
+
+**On the corpus** (the shadow of all 7,000 pages; `disagree` against T0 on
+the 5,804 it published, each round against the round before):
+
+| | S_0 | S_1 | S_1' (repaired) | S_2 |
+|---|---|---|---|---|
+| T0's fields found, of 82,397 | 66,889 (0.812) | 68,032 (0.826) | 68,032 | 68,080 (0.826) |
+| T0's blacked blocks inside the student's field boxes | 0.841 | 0.845 | 0.845 | 0.844 |
+| kind 1: all / settled / flagged | 251 / 121 / 130 | 273 / 173 / 100 | 273 / 163 / 110 | 230 / 127 / 103 |
+| of kind 1, in the comments box: both readings a signature (masked) / only one (flagged) / neither (writing) | 102 / 106 / 0 | 157 / 72 / 1 | 127 / 82 / 21 | 113 / 73 / 1 |
+| of kind 1, flagged outside the comments box | 24 | 28 | 28 | 30 |
+| kind 2 flagged (student misses) | 8,639 | 8,450 | 8,450 | 8,492 |
+| kind 3 flagged (stamps, regions, class, turn) | 435 | 223 | 223 | 314 |
+| kind 4 flagged (extent, class) | 3,786 | 3,269 | 3,269 | 3,301 |
+| published pages with a flagged kind-1 box | 120 | 89 | 99 | 90 |
+| published pages showing a signature the policy masks | 100 | 154 | 125 | 113 |
+| pages stage B would take past §0's margin | 117 | 168 | 139 | 134 |
+| flagged share of fields, the kinds B and C count | 0.155% | 0.119% | 0.131% | 0.123% |
+| the same, on pages of constituencies the round never trained on | 0.159% (3,898 pages) | 0.060% (1,086) | 0.102% (1,086) | 0.108% (1,086) |
+
+S_1 finds more of T0's fields than S_0 on every group of pages, and the
+same share on pages it trained on and on the constituencies held out
+(0.827 and 0.818; S_2 0.828 and 0.819): what it misses it still misses
+for want of skill. Before the policy, S_1 flagged 257 kind-1 boxes (S_0
+232), 225 in the comments box; the policy settles most of them, either way.
+Every page to which stage B would add a box passes §0's margin of 5% more
+blacked blocks: a whole signature is about 160 blocks on a page T0 blacks
+about 900 of. For S_2 that is 113 pages where the policy masks a
+signature in the comments box and 21 with a flagged box elsewhere.
+
+**The comments box under the policy.** Of milestone 3's 197 pages with a
+flagged kind-1 box in the comments box (at least 30% inside the template's
+comments area), read again with S_0's own boxes: on 97 the policy now masks
+a signature (99 boxes the model and the rules both take for one), on 107 a
+flag stays (105 boxes only the model calls a signature, S_0 having no class
+for the comments' writing, and 5 boxes reaching less than half into the
+comments box, which count as outside it), and 90 are left with nothing
+flagged in the comments. S_1 boxes writing in the comments box on 62 of the
+197 pages: it masks a signature on 40, keeps a flag on 22, and 175 of the
+197 are left with nothing flagged there. Over the whole corpus, S_1's
+comments box holds 157 signatures both readings take for one (on 154
+published pages: today's output shows them, and the report lists them for
+the owner, as kind-1 pages are), 72 boxes only the model calls a signature
+(flagged) and one the model reads as the comments' writing (settled):
+`comment_text`, learnt from synthetic pen alone, almost never outscores a
+signature on real comment writing, so the rules' reading decides.
+
+**The local reviewer R1** (`nn/cards/r1-s1.md`): a 0.25 M-parameter CNN on a
+field's 64 x 256 crop, trained in 21 minutes on 38,924 crops (redacted
+synthetic pages, and 3,000 real pages T0 published with leaks planted on a
+copy), its check threshold chosen on the validation constituencies (at its
+floor, 0.05). Measured end to end (M2 finds at 0.15, R1 checks) on the test
+constituencies, which neither R1 nor the round trained on:
+
+| on the 413 real test pages (200 with leaks planted, 341 leaks) | R1 S_1, before the policy | R1 S_1 | R1 S_2 |
+|---|---|---|---|
+| planted leaks found (the local review) | 307 (0.900) | 303 (0.889) | 293 (0.859) |
+| signatures / IDs / phones found | 204 of 236 / 79 of 80 / 24 of 25 | 200 / 79 / 24 | 190 / 79 / 24 |
+| masks undone / cut back found | 169 of 184 / 138 of 157 | 165 / 138 | 163 / 130 |
+| found by the find step alone (M2 at 0.15) | 320 (0.938) | 320 (0.938) | 316 (0.927) |
+| planted leaks stage B's additions cover (M2 at its thresholds) | 304 (0.892) | 301 (0.883) | 302 (0.886) |
+| finds on the same pages as T0 published them, of the fields checked | 718 of 7,614, on 329 pages | 503, on 272 pages | 317 of 7,443, on 218 pages |
+| of those, signatures in the comments box the policy masks | | 133 | 109 |
+| synthetic redacted pages: leaks found | 37 of 48 | 37 | 37 |
+
+(R1 S_1 is measured with S_1's M1 and M2, R1 S_2 with S_2's.) The find step
+reaches 0.93 to 0.94 of the planted leaks; R1, at the floor of its check
+threshold, then drops 13 to 23 of those, nearly all signatures. Training R1 longer halved its false finds and
+cost recall. A find on T0's published page is a false find unless T0
+missed something: the policy turns 109 to 133 of them into signatures T0
+left visible in the comments box, the rest are masks over fields with
+nothing to hide (hiding more, never less, but not a reviewer to say a page
+is clean). The policy held back 4 planted leaks with R1 S_1 and 2 with R1
+S_2: in the comments box, writing the rules don't take for a signature.
+
+**The reviewer's recall and HARNESS.md's bound.** HARNESS.md §8 bounds a
+group's leak rate below 0.5% from a random sample (700 pages with no leak,
+1,150 with one, 1,550 with two): a group leaking at 0.5% passes at most
+4.69% of the time. That assumes every leak in the sample is seen. A
+reviewer that finds a leak with probability r sees a group leaking at p as
+one leaking at p·r, so the sequence passes a 0.5% group more often:
+
+| reviewer recall r | 1.0 | 0.99 | 0.985 | 0.98 | 0.95 | 0.90 | 0.80 |
+|---|---|---|---|---|---|---|---|
+| a 0.5% group passes | 4.69% | 4.89% | 4.99% | 5.10% | 5.76% | 7.08% | 10.7% |
+
+The bound (at most 5%) holds while r ≥ 0.985 (exactly, r ≥ 0.9846).
+Recall can only be estimated: with n planted leaks all found, the 95%
+lower bound on r is 0.05^(1/n), which reaches 0.985 at n = 199. Hence the
+gate's planted-leak test (§7): every one of at least 199 leaks planted on
+held-out real pages found. A reviewer measured at a lower bound r_L under
+0.985 could still take the sample's review if the samples grew by 1/r_L,
+which keeps the same pass rate, since only p·r matters: 700, 1,150 and
+1,550 pages become 737, 1,211 and 1,632 at 0.95; 778, 1,278 and 1,723 at
+0.90; 875, 1,438 and 1,938 at 0.80 (an option for the owner, not built).
+Planted leaks are masks the teacher made, undone or cut back, so they
+stand for the leaks the pipeline makes when it misplaces a mask; a leak of
+a kind the plants don't make (writing no template knows of) is not covered,
+and the rule assumes the sample's leaks are like the planted ones.
+
+**In `rfpii` itself** (the Rust loader, stage B and the local review, on
+the 535 test documents: T0 alone publishes 436 and holds 99; 4 workers).
+Round 1's runs used the binary built before the owner's decisions, whose
+stage B and review took any signature box M2 didn't read as the comments'
+writing; round 2's ran with the policy:
+
+| | S_1, stage B | S_1, B and the local review | S_2, B and the local review (the policy) |
+|---|---|---|---|
+| documents published / held | 408 / 127 | 397 / 138 | 416 / 119 |
+| held by stage B's margin / by the local review (unresolved after 3 rounds) | 28 / – | 28 / 10 | 18 / 1 |
+| stage B: M2's field boxes on published pages / masks added (pages) | 5,602 / 29 (28) | 5,602 / 29 (28) | 5,595 / 19 (18): 13 signatures in the comments box both readings take, 6 elsewhere; 4 one-reading boxes left |
+| blocks stage B added, against T0's on those pages | 5,261 against 24,283 | 5,261 against 24,154 | 3,617 against 16,148 |
+| local review: page reviews / finds kept / pages with a find in the first round | | 881 / 933 / 347 of 436 | 690 / 387 / 225 of 436 |
+| R1's finds in the comments box: kept (both readings) / held back (one reading) | | (no policy) | 115 / 272 |
+| time a page, median: stage B / the local review | 184 ms / | 231 ms / 242 ms | 229 ms / 285 ms |
+| time a document, the whole run (T0 alone: 1.54 s) | 1.66 s | 3.26 s | 2.71 s |
+| `verify --rerun`, 40 documents with the review's finds | | 40 of 40 reproduced | 40 of 40 reproduced |
+
+Stage B in `rfpii` does what the shadow said it would: it adds a few
+whole boxes, every page it adds to passes §0's margin and is held (no
+page published with stage B's addition), and every block the pipeline
+blacked stays black. The local review in the cloud review's place costs
+about a quarter of a second a page; with stage B the run takes 1.2 to 1.6 s
+a document more than T0 alone, with nothing sent anywhere. It adds spot
+masks on about half the pages in its first round (225 of 436 with S_2, 347
+with S_1 before the policy), which the runs keep (hiding more, never less;
+mostly over fields with nothing to hide, as on the planted-leak pages),
+and `verify --rerun` reproduces every output it touched from the
+manifest's record.
+
+**The repair** (§5; `rfpii_nn/m2wsp.py`, `nn/cards/m2-s1-repaired.md`). The
+fault: S_1's 97 flagged kind-1 signature boxes under the policy (72 in the
+comments box that only the model calls a signature, 25 elsewhere), on 88
+pages. `prepare` computed the head's features once on those pages and on
+150 regression pages (2,853 fields S_1 and T0 agree on); the session showed
+the local language model the 340 programmable numbers as text, the fault in
+words and the features' and class scores' statistics at the fault's boxes
+and at agreed signatures, never a page. In 63 minutes it made 22 tries
+before its context was full (19,327 tokens, 5.6 a second); 2 passed the
+session's test (no agreed field lost, no new field box, some fault boxes
+fixed). The one applied changes **one weight**, feature 5's to
+`comment_text` (0.060 to 0.25): on the prepared pages 20 of the 97 fault
+boxes are now read as the comments' writing.
+
+Measured as any version (S_1', stage A), it does what it was made for and
+something it was not tested for: the model now reads 50 more comment boxes
+as writing, 20 the rules don't take for signatures either (settled, left
+readable) and 30 they do (flagged: only the rules call them signatures).
+Its flags rise from 100 to 110 and it fails the rule that a round may not
+flag more than the one before; the session's regression set held the
+fields both models agree on, not the signatures the policy masks, so it
+could not see this. Round 2 trained from S_1' (as the rule asks: a repair
+is confirmed or rejected by the next training round), and kept the fix
+where it was made but not overall:
+
+| the repair's fault (S_1's 97 flagged signature boxes, on 88 pages) | S_1 | S_1' | S_2 |
+|---|---|---|---|
+| fault boxes still flagged on those pages | 97 | 77 | 64 |
+| fault pages still flagged | 88 | 68 | 56 |
+| the same kind of flag over the whole corpus | 97 | 107 | 99 |
+| flagged share of fields (kinds B and C count) | 0.119% | 0.131% | 0.123% |
+
+The repair is **not confirmed**: S_2 flags fewer on the fault's pages but
+more over the corpus than S_1, and fails the not-worse rule. Without a
+round trained from S_1 alone (no time for a third), how much of the fault
+pages' gain is the repair's and how much training's can't be told.
+
+**Round 2, the student S_2** (`nn/cards/m2-s2.md`): round 1 failed the gate
+(below), so a second round ran. M2 trained from S_1' on round 1's pages,
+1,500 steps at a lower rate (51 minutes), M1 kept (its errors are the rare
+printings, which more steps on the same pages would not mend), and R1
+trained again, longer (14 epochs against 8, `nn/recipes/r1-r2.json`). Its
+scores are in the tables above: IDs reach 0.986 on the gold set (from
+0.975), signatures 0.957, phones unchanged at 0.977; it touches 9 names
+(S_1: 5); on the corpus it finds as many of T0's fields as S_1 and flags a
+little more (103 kind-1 boxes, 0.123% of fields against 0.119%), with
+fewer signatures for the policy to mask (113 pages against 154).
+
+**The gate for B and C** (§7, as the owner decided; `rfpii_nn/promote.py`),
+for each round's version:
+
+| check | S_1 | S_2 | needed |
+|---|---|---|---|
+| signature recall, gold set | 0.953 pass | 0.957 pass | ≥ T0's 0.940 |
+| ID recall | 0.975 fail | 0.986 fail | ≥ 0.99 |
+| phone recall | 0.977 fail | 0.977 fail | ≥ 0.99 |
+| page class and turn | 0.980 fail | 0.980 fail | ≥ 0.995 |
+| names touched / results regions touched | 5 fail / 0 pass | 9 fail / 0 pass | ≤ T0's 2 / 0 |
+| time a page, repeatability | 0.25 s, identical: pass | 0.24 s, identical: pass | < 2 s, identical |
+| flagged kind-1 boxes, of the student's field boxes | 0.136% pass | 0.140% pass | < 0.5% |
+| pages stage B would take past §0's margin | 168 fail | 134 fail | 0 |
+| flagged share of fields | 0.119% pass | 0.123% pass | < 0.5% |
+| not more than the round before | 0.119% ≤ 0.155% pass | 0.123% > 0.119% fail | ≤ |
+| the same rule, untrained constituencies' pages (1,086) | margin 37 pages: fail | margin 22 pages: fail | |
+| planted leaks found, stage B | 301 of 341 fail | 302 of 341 fail | all, ≥ 199 |
+| planted leaks found, stage C (the local review) | 303 of 341 fail | 293 of 341 fail | all, ≥ 199 |
+| **stage B / stage C** | **fail / fail** | **fail / fail** | |
+
+S_1' is not a candidate (a repair waits for training to confirm it) and
+would fail the same checks and the not-worse rule. Nothing passed: every
+version stays at stage A in the registry, and stage B and the local
+review stay off unless asked for, refused without `--nn-unpromoted`. What
+passed for the latest round: signature recall, results regions, time and
+repeatability on the gold set; flagged kind-1 boxes and flagged fields well
+under 0.5%. What didn't: ID and phone recall (0.986 and 0.977 of 0.99),
+page class and turn (0.980), names touched (9 of T0's 2), §0's margin
+(every page stage B adds to), the not-worse rule, and the planted leaks
+(302 and 293 of 341 found, where every one must be). Under the rule as it
+stood before the decision, with a person's check no one could make, B and
+C failed whatever the scores.
+
+**What it means.** Two rounds, a repair and a local reviewer ran end to
+end on the real corpus with no cloud model and no person in the loop. Each
+round's student is better than the last on the gold set (signatures 0.920,
+0.953, 0.957; IDs 0.963, 0.975, 0.986; phones 0.957, 0.977, 0.977; class
+and turn 0.960, 0.980), and on the corpus it finds 0.83 of T0's fields
+where S_0 found 0.81, but none has reached the targets that bind it: 0.99
+for IDs and phones, 0.995 for class and turn, and no more names touched
+than T0's 2. The owner's comments policy settles most of what kept S_0
+flagged, either way, and turns the rest into signatures today's output
+shows and stage B would mask: 113 to 154 published pages. Each of
+those, a whole signature added to a page, passes §0's 5% margin, so the
+margin, not the student's error, is what fails B on the corpus; with no
+person to look at a held page, a stage B that holds every page it adds to
+publishes less and hides nothing more (§13, still open). The local
+reviewer's find step reaches 0.93 of planted leaks and R1 keeps 0.86 to
+0.89 of them, where the gate asks for every one and HARNESS.md's bound
+for 0.985: the gap is signatures, and masks cut back more than undone.
+Stage C stays off; the cloud review stays the job's review.
+
+**Not done.** A third round, to confirm or reject the repair, and a round
+from S_1 without it to tell the two apart; M1 trained again (it kept S_1's
+weights in round 2, its 6 errors being the rarest printings); a check
+threshold for R1 that trades false finds for recall below its floor, or
+crops of signatures larger than 64 x 256; `verify --rerun` replays the
+manifest's recorded finds and doesn't run the networks again, so a
+changed model file is caught by the registry's SHA-256, not by the
+replay; a person's check for stages D and E (the owner's, §13), and any
+look at the flagged pages, by page and station only in the local report;
+the 2013 and Form 34B data, which would have to be fetched again.
+
 ## 13. Open decisions
 
 Decided by the owner on 9 November 2026:
@@ -1086,11 +1479,31 @@ Decided by the owner on 9 November 2026:
 - **Repairs:** a repaired version is not promoted before a training round
   confirms it (§5).
 
+Decided by the owner on 19 December 2026:
+
+- **The check before promotion to B and C:** planted-leak tests in place
+  of a person's look at live output: every leak planted locally on
+  held-out real redacted pages found (at least 199), with §6.2's targets
+  and the flagged-disagreement rule (§7). No person looks.
+- **The comments box:** mask signatures only. Comment text stays
+  readable; ink the model and the rules both take for a signature inside
+  the comments box is masked, as a signature anywhere else is; where only
+  one of them calls it a signature, it stays a flagged kind-1
+  disagreement (§6.3).
+
 Still open:
 
-- **A person's check before promotion:** §7 asks for a sample of live
-  output checked by a person at each stage; with no reviewers, what
-  replaces it?
+- **A person's check for stages D and E** (§7): planted-leak tests cover
+  what B and C can do (only add masks); D publishes held pages and E can
+  hide less, which a planted test of masks the teacher made doesn't cover.
+- **§0's margin at stage B:** every page to which stage B adds a whole
+  signature passes the 5% margin and is held for a person, of whom there
+  are none (§12, milestone 4).
+- **The job's leak-rate sample under a local reviewer short of 0.985
+  recall** (§12, milestone 4): wait for a reviewer that finds every
+  planted leak, or grow HARNESS.md's samples by 1/r for a measured lower
+  bound r, which keeps the same bound (at r = 0.90: 778, 1,278 and 1,723
+  pages in place of 700, 1,150 and 1,550). Not built.
 
 ## Sources on weight-space programming
 

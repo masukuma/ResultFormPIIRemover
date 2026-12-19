@@ -1,0 +1,12 @@
+{
+ "model": "R1",
+ "about": "Round 1: R1, the local reviewer's checker, a small CNN on a field's crop (64 x 256 px), trained on the CPU from scratch on crops of redacted synthetic pages (exact labels) and of the teacher's published pages with leaks planted locally (constituencies of the train split; its check threshold chosen on the val split)",
+ "seed": 30313,
+ "threads": 4,
+ "widths": [24, 32, 48, 64, 96, 128],
+ "fc": 128,
+ "batch": 128,
+ "epochs": 8,
+ "lr": 0.003,
+ "weight_decay": 0.01
+}

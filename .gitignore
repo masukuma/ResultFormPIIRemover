@@ -51,8 +51,10 @@ nn/sessions/
 *.onnx
 # committed assets the patterns above would otherwise catch: template
 # reference images (README, "Adding a form type"), the API's and the
-# viewer's static files, and the network stems
+# viewer's static files, the network stems, and the two synthetic pages
+# (`rfpii dataset synth`, no personal data) of the Rust loader's golden test
 !templates/*/reference.png
+!nn/tests/fixtures/nn/*.jpg
 !api/static/**
 !nn/rfpii_nn/static/**
 !nn/stems/**

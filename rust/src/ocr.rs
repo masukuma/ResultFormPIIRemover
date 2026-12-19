@@ -49,6 +49,16 @@ pub fn available() -> bool {
     ort_lib().exists() && [DET_MODEL, CLS_MODEL, REC_MODEL].iter().all(|m| models_dir().join(m).exists())
 }
 
+/// The ONNX Runtime library's file name, as manifests record it.
+pub fn runtime_name() -> String {
+    ort_lib().file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Is the ONNX Runtime library where it is looked for?
+pub fn runtime_available() -> bool {
+    ort_lib().exists()
+}
+
 /// Engine and model hashes, for the manifest.
 pub fn info() -> Result<Value> {
     let mut models = Map::new();
@@ -338,7 +348,7 @@ fn area_length(p: &[[f64; 2]]) -> (f64, f64) {
 
 static ENV: OnceCell<ort::environment::Environment> = OnceCell::new();
 
-fn environment() -> Result<&'static ort::environment::Environment> {
+pub(crate) fn environment() -> Result<&'static ort::environment::Environment> {
     ENV.get_or_try_init(|| {
         let b = ort::init_from(ort_lib()).map_err(|e| anyhow!("loading ONNX Runtime from {}: {e}", ort_lib().display()))?;
         b.build().map_err(|e| anyhow!("ONNX Runtime: {e}"))

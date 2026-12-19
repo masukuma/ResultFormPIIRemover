@@ -32,7 +32,9 @@ async fn a_job_needs_a_controller_record_and_a_dpia() {
     assert_eq!(p["missing"], json!(["dpia"]));
 
     problem(t.put(&key, "/v1/account/dpia", &json!({"reference": "ODPC/1", "submitted_on": "31-10-2026"})).await, 422).await;
-    let r = t.put(&key, "/v1/account/dpia", &json!({"reference": "ODPC/DPIA/2026/14", "submitted_on": "2026-10-20", "status": "submitted"})).await;
+    // submitted ten days ago, so it stays under 60 days whenever the test runs
+    let submitted = (time::OffsetDateTime::now_utc().date() - time::Duration::days(10)).to_string();
+    let r = t.put(&key, "/v1/account/dpia", &json!({"reference": "ODPC/DPIA/2026/14", "submitted_on": submitted, "status": "submitted"})).await;
     let a: Value = r.json().await.unwrap();
     assert!(a["ready_for_jobs"] == true && a["dpia"]["processing_may_start"] == false);
     let r = t.create_job(&key, json!({"file_ids": [f]})).await;

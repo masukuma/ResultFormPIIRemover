@@ -1,0 +1,37 @@
+{
+ "model": "M2",
+ "about": "Round 1 (student S_1): M2 at 1,280 px on its long side (\u00a72), started from S_0's weights, trained on the CPU on both teacher samples (A and B, the train split), the synthetic pages of round 0, synthetic results pages and redacted synthetic pages, upright; a tenth class, comment_text, the comments box's writing, from the synthetic pages' pen",
+ "seed": 30312,
+ "threads": 4,
+ "side": 1280,
+ "canvas": [
+  1280,
+  960
+ ],
+ "widths": [
+  16,
+  32,
+  48,
+  96,
+  128
+ ],
+ "blocks": [
+  0,
+  0,
+  1,
+  2,
+  2
+ ],
+ "fpn": 32,
+ "head": 32,
+ "batch": 8,
+ "minutes": 190,
+ "lr": 0.0015,
+ "weight_decay": 0.0005,
+ "warmup": 150,
+ "box_weight": 5.0,
+ "iou": 0.3,
+ "max_val": 400,
+ "classes": 10,
+ "steps": 3600
+}

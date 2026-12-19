@@ -167,9 +167,18 @@ fn ledger_tail(path: &Path) -> Result<(String, i64)> {
 }
 
 pub fn ledger_append(path: &Path, manifest_hash: &str, source_sha256: &str, output_sha256: &str, name: &str) -> Result<Value> {
+    ledger_append_with(path, manifest_hash, source_sha256, output_sha256, name, None)
+}
+
+/// `ledger_append`, with what the run's own networks were (`nn`: stage B's
+/// and the local reviewer's models, versions and SHA-256s), when any ran.
+pub fn ledger_append_with(path: &Path, manifest_hash: &str, source_sha256: &str, output_sha256: &str, name: &str, nn: Option<Value>) -> Result<Value> {
     let (prev, seq) = ledger_tail(path)?;
     let mut e = json!({"seq": seq, "prev": prev, "name": name, "manifest_sha256": manifest_hash,
                        "source_sha256": source_sha256, "output_sha256": output_sha256});
+    if let Some(n) = nn {
+        e["nn"] = n;
+    }
     let h = entry_hash(&e);
     e["entry_hash"] = Value::String(h);
     write_entry(path, &e)?;

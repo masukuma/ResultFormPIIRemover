@@ -465,6 +465,10 @@ pub fn verify(a: &VerifyArgs) -> Result<Report> {
             supersedes: vec![],
             notice: false,
             spot_masks: vec![],
+            // stage B's finds are replayed from the manifest (`nn_found`), as
+            // the review's are: the networks are not run again
+            nn_second_opinion: None,
+            local_review: None,
         };
         if let Some(o) = m.get("ocr") {
             let now = crate::ocr::info().map(|i| i["models"].clone()).unwrap_or(Value::Null);

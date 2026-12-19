@@ -2,13 +2,18 @@
 every model, its stage, the SHA-256 of its ONNX file and where it is kept.
 The weights themselves are not in the repository.
 
-    python3 -I nn/run.py rfpii_nn.registry add --run RUN --version S_0 --stage A --round 0 --where HOST:PATH [--registry nn/registry.json]
+    python3 -I nn/run.py rfpii_nn.registry add --run RUN --version S_0 --stage A --round 0 --where HOST:PATH [--reviewer R1RUN] [--registry nn/registry.json]
     python3 -I nn/run.py rfpii_nn.registry check --run RUN [--registry nn/registry.json]
 
 `add` reads the run's `run.json` and `export.json` and records, per model:
 its name, version, stage, round, the ONNX file's SHA-256 and size, where it
 is kept, the recipe and its seed, the code's commit, the library versions,
-the counts and the SHA-256 of its data list, and its model card. `check`
+the counts and the SHA-256 of its data list, and its model card; for M2
+also its input side, classes and thresholds, the version it was trained
+from and any repair (milestone 4). A file already registered under another
+version of the same model (M1 of a repaired version, which is its round's
+own) is not added again. With `--reviewer`, R1 of that run is added too
+(`rfpii_nn.review`: its check threshold and its find thresholds). `check`
 says whether the run's ONNX files are the ones registered.
 """
 
@@ -20,8 +25,23 @@ import sys
 
 SCHEMA = "rfpii/nn-registry/1"
 STAGES = ("A", "B", "C", "D", "E")
-CARDS = {"m1": "cards/m1-%s.md", "m2": "cards/m2-%s.md"}
-NAMES = {"m1": "M1 page classifier", "m2": "M2 field detector"}
+CARDS = {"m1": "cards/m1-%s.md", "m2": "cards/m2-%s.md", "r1": "cards/r1-%s.md"}
+NAMES = {"m1": "M1 page classifier", "m2": "M2 field detector", "r1": "R1 leak checker"}
+
+
+def card_name(key, version):
+    """cards/m2-s1.md for S_1; cards/m2-s1-repaired.md for S_1'."""
+    return "nn/" + CARDS[key] % version.lower().replace("_", "").replace("'", "-repaired")
+
+
+def put(reg, entry):
+    """Add `entry`, replacing the same model's same version; a file already
+    registered under another version is not added again."""
+    same = [m for m in reg["models"] if m["model"] == entry["model"] and m["onnx"]["sha256"] == entry["onnx"]["sha256"] and m["version"] != entry["version"]]
+    if same:
+        return False
+    reg["models"] = [m for m in reg["models"] if not (m["model"] == entry["model"] and m["version"] == entry["version"])] + [entry]
+    return True
 
 
 def load(path):
@@ -42,9 +62,10 @@ def sha256(path):
     return h.hexdigest()
 
 
-def add(registry, run_dir, version, stage, rnd, where, real_forms=True):
+def add(registry, run_dir, version, stage, rnd, where, real_forms=True, reviewer=None):
     if stage not in STAGES:
         raise ValueError("stage %r" % stage)
+    from .models import CLASSES
     reg = load(registry)
     run = json.load(open(os.path.join(run_dir, "run.json"), encoding="utf-8"))
     exp = json.load(open(os.path.join(run_dir, "export.json"), encoding="utf-8"))
@@ -65,11 +86,42 @@ def add(registry, run_dir, version, stage, rnd, where, real_forms=True):
             "versions": r["versions"], "params": r["params"],
             "data": {"train_pages": r["data"]["train_pages"], "val_pages": r["data"]["val_pages"], "by_source": r["data"]["train_by_source"],
                      "data_list_sha256": r["data"]["data_list_sha256"], "real_forms": real_forms},
-            "card": "nn/" + CARDS[key] % version.lower().replace("_", ""),
+            "card": card_name(key, version),
         }
+        if r.get("init"):
+            entry["trained_from"] = r["init"]
         if key == "m2":
             entry["thresholds"] = r.get("thresholds")
-        reg["models"] = [m for m in reg["models"] if not (m["model"] == entry["model"] and m["version"] == version)] + [entry]
+            rec = r.get("recipe") or {}
+            entry["input"] = {"side": rec.get("side", 768)}
+            entry["classes"] = list(CLASSES[: int(rec.get("classes", 9))])
+            if r.get("repair"):
+                entry["repair"] = r["repair"]
+        put(reg, entry)
+    if reviewer:
+        meta = json.load(open(os.path.join(reviewer, "r1_run.json"), encoding="utf-8"))
+        e = json.load(open(os.path.join(reviewer, "r1_export.json"), encoding="utf-8"))
+        path = os.path.join(reviewer, e["onnx"])
+        sha = sha256(path)
+        if sha != e["sha256"]:
+            raise ValueError("%s changed since it was exported" % path)
+        m2 = [m for m in reg["models"] if m["model"] == "M2" and m["version"] == version]
+        th = m2[0]["thresholds"] if m2 else None
+        from .review import find_thresholds_of
+        entry = {
+            "model": "R1", "name": NAMES["r1"], "version": version, "stage": stage, "round": rnd,
+            "onnx": {"file": e["onnx"], "sha256": sha, "bytes": os.path.getsize(path), "opset": 17,
+                     "parity": {"max_abs_diff": e["max_abs_diff"], "same_answers": e["same_answers"], "inputs": 5}},
+            "kept_at": "%s/%s" % (where.rstrip("/"), e["onnx"]),
+            "created": meta.get("created"), "recipe": "nn/recipes/" + meta["recipe_file"], "seed": meta["seed"],
+            "commit": meta.get("commit"), "versions": meta.get("versions"), "params": meta["params"],
+            "data": {"crops": meta["crops"], "train": meta["train"], "val": meta["val"], "real_forms": real_forms},
+            "classes": ["ok", "leak_signature", "leak_number"],
+            "check_threshold": meta["check_threshold"],
+            "find_thresholds": find_thresholds_of(th) if th else None,
+            "card": card_name("r1", version),
+        }
+        put(reg, entry)
     reg["models"].sort(key=lambda m: (m["model"], m["round"], m["version"]))
     with open(registry, "w", encoding="utf-8") as f:
         json.dump(reg, f, indent=1)
@@ -96,13 +148,14 @@ def main(argv=None):
     a.add_argument("--stage", default="A")
     a.add_argument("--round", type=int, default=0)
     a.add_argument("--where", required=True, help="where the weights are kept (host and folder)")
+    a.add_argument("--reviewer", help="a run of rfpii_nn.review with r1.onnx: R1 is added with the version")
     a.add_argument("--registry", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "registry.json"))
     c = sub.add_parser("check")
     c.add_argument("--run", required=True)
     c.add_argument("--registry", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "registry.json"))
     args = ap.parse_args(argv)
     if args.cmd == "add":
-        r = add(args.registry, args.run, args.version, args.stage, args.round, args.where)
+        r = add(args.registry, args.run, args.version, args.stage, args.round, args.where, reviewer=args.reviewer)
         print(json.dumps([{k: m[k] for k in ("model", "version", "stage")} | {"sha256": m["onnx"]["sha256"]} for m in r["models"]]))
     else:
         print(json.dumps(check(args.registry, args.run)))

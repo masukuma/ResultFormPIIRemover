@@ -1,0 +1,37 @@
+{
+ "model": "M2",
+ "about": "Round 2 (student S_2): M2 at 1,280 px, started from round 1's repaired version S_1' (or S_1 when no repair passed), trained on the same pages as round 1 for fewer steps at a lower rate: the training round that confirms or rejects the repair (\u00a75)",
+ "seed": 30322,
+ "threads": 4,
+ "side": 1280,
+ "canvas": [
+  1280,
+  960
+ ],
+ "widths": [
+  16,
+  32,
+  48,
+  96,
+  128
+ ],
+ "blocks": [
+  0,
+  0,
+  1,
+  2,
+  2
+ ],
+ "fpn": 32,
+ "head": 32,
+ "batch": 8,
+ "minutes": 80,
+ "lr": 0.0008,
+ "weight_decay": 0.0005,
+ "warmup": 100,
+ "box_weight": 5.0,
+ "iou": 0.3,
+ "max_val": 400,
+ "classes": 10,
+ "steps": 1500
+}

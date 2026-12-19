@@ -1243,6 +1243,19 @@ first run found), and any signature OCR reads as text. Forms 34B and the
 older forms are unchanged: no free-text areas there, and the rule for forms
 without a template is the same as before.
 
+**With the networks** (NEURAL.md §6.3 and §7; the owner's decision of 19
+December 2026: mask signatures only). Stage B (`--nn-stage-b`) and the
+local review (`--vlm-audit --local-review`) look at the comments too, and
+keep the same policy: comment text stays readable, and writing in the
+comments box is masked as a signature only when the networks and the rules
+both take it for one. The field detector boxes it as a signature and
+doesn't read it as the comments' writing (its own class for it), and the
+writing showing in the box has the shape asked above: a joined stroke at
+least 1.4 text heights wide that isn't a straight line, and fewer than 8
+letter-sized pieces. Where only one of them takes it for a signature,
+nothing is masked, and the round's disagreement report flags it. Both
+settings are off by default.
+
 ## Jobs (`job/`, see HARNESS.md)
 
 `rfpii job` runs whole jobs in fixed phases, with `rfpii redact` making

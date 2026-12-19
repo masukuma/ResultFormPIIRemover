@@ -61,6 +61,13 @@ pub struct Config {
     /// boxes to mask as well, each naming its source (SHA-256) and page
     /// (`read_spot_masks`)
     pub spot_masks: Vec<Value>,
+    /// stage B (NEURAL.md §7): rfpii's own networks, checked against the
+    /// registry, add masks where they find a field the pipeline left
+    /// visible (`nn::second_opinion`): the union of both, never less
+    pub nn_second_opinion: Option<std::sync::Arc<crate::nn::Checked>>,
+    /// stage C: the local reviewer (`nn::review`) reviews in place of the
+    /// vision models, with `vlm_audit`: no model call, no transfer abroad
+    pub local_review: Option<std::sync::Arc<crate::nn::Checked>>,
 }
 
 /// The line written below each published page: that it is a redacted copy,
@@ -80,10 +87,15 @@ impl Config {
     /// The settings a manifest records, which `redact --resume` compares
     /// with the rest of `same_run`.
     pub fn settings(&self) -> Value {
-        json!({"hide": self.mask.hide, "phone_tail": self.mask.phone_tail, "mask_stamps": self.mask.masks_stamps(), "stamps": self.mask.stamps.name(),
+        let mut s = json!({"hide": self.mask.hide, "phone_tail": self.mask.phone_tail, "mask_stamps": self.mask.masks_stamps(), "stamps": self.mask.stamps.name(),
                "full_ids": self.mask.full_ids, "full_phones": self.mask.full_phones,
                "strict_structure": self.strict_structure, "generic": self.generic,
-               "align": self.align.to_json()})
+               "align": self.align.to_json()});
+        // only when on, so a run without it records what it always did
+        if let Some(c) = &self.nn_second_opinion {
+            s["nn_stage_b"] = c.record();
+        }
+        s
     }
 
     /// The review a run makes before it publishes (`--vlm-audit` with its
@@ -92,9 +104,17 @@ impl Config {
     /// `redact --resume` redoes a document reviewed otherwise.
     pub fn review_settings(&self) -> Value {
         let model = |c: &crate::vlm::Ollama| json!({"model": c.s.model, "host": crate::vlm::host_name(&c.s.host), "check_threshold": c.s.check_threshold});
-        json!({"vlm_audit": self.vlm_audit, "vlm_rescue": self.vlm_rescue, "vlm_rounds": self.vlm_rounds,
+        let mut s = json!({"vlm_audit": self.vlm_audit, "vlm_rescue": self.vlm_rescue, "vlm_rounds": self.vlm_rounds,
                "finder": self.reviewer.as_ref().map(|r| model(&r.finder)), "checker": self.reviewer.as_ref().map(|r| model(&r.checker)),
-               "orient": self.orient.as_ref().map(|o| model(o))})
+               "orient": self.orient.as_ref().map(|o| model(o))});
+        if let Some(c) = &self.local_review {
+            let (find, check) = c.review_thresholds();
+            let mut r = c.record();
+            r["find_thresholds"] = json!(find);
+            r["check_threshold"] = json!(check);
+            s["local_review"] = r;
+        }
+        s
     }
 
     /// The spot masks for page `at` (as the source numbers it) of the
@@ -413,6 +433,9 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
     let n = pixels.len();
     let mut found: Vec<Vec<Found>> = vec![vec![]; n];
     let mut whole: Vec<Vec<String>> = vec![vec![]; n];
+    // stage B's finds, and what it read on each page
+    let mut nn_found: Vec<Vec<Found>> = vec![vec![]; n];
+    let mut nn_pages: Vec<Option<Value>> = vec![None; n];
     // spot masks: given for this run, or recorded by the one replayed
     let mut spots: Vec<Vec<Value>> = (0..n).map(|i| cfg.spots_for(&source_sha, number(i))).collect();
     if let Some(m) = replay {
@@ -420,27 +443,69 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
             found[i] = p["vlm_found"].as_array().map(|a| a.iter().filter_map(Found::from_value).collect()).unwrap_or_default();
             whole[i] = p["whole_columns"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
             spots[i] = p["spot_masks"].as_array().cloned().unwrap_or_default();
+            nn_found[i] = p["nn_found"].as_array().map(|a| a.iter().filter_map(Found::from_value).collect()).unwrap_or_default();
+            nn_pages[i] = p.get("nn").cloned();
         }
     }
     let spot_found: Vec<Vec<Found>> = spots.iter().map(|s| s.iter().filter_map(Found::from_value).collect()).collect();
     // Every pass starts from the seed: the output depends only on the seed
     // and what is masked, however many passes the review took. Spot masks
     // are masked as the review's finds are.
-    let run = |found: &[Vec<Found>], whole: &[Vec<String>]| -> Result<Vec<PageResult>> {
+    let run = |found: &[Vec<Found>], nn: &[Vec<Found>], whole: &[Vec<String>]| -> Result<Vec<PageResult>> {
         let mut rng = PyRandom::new(seed);
         opencv::core::set_rng_seed((seed % (1u64 << 31)) as i32)?;
-        let found: Vec<Vec<Found>> = found.iter().zip(&spot_found).map(|(f, s)| f.iter().chain(s).cloned().collect()).collect();
+        let found: Vec<Vec<Found>> = found.iter().zip(nn).zip(&spot_found).map(|((f, b), s)| f.iter().chain(b).chain(s).cloned().collect()).collect();
         let po = PageOptions { form: form.clone(), strict: cfg.strict_structure, generic: cfg.generic, found, whole: whole.to_vec(), ..Default::default() };
         redact_pages(&pixels, templates, &cfg.align, &cfg.mask, &mut rng, &po)
     };
-    let mut doc = run(&found, &whole)?;
+    let mut doc = run(&found, &nn_found, &whole)?;
+
+    // Stage B, the second opinion (NEURAL.md §7): on a page the pipeline
+    // publishes, the networks' field boxes over writing it left visible
+    // are masked as well, as a review's finds are; boxes a mask of which
+    // would touch a results region, inside a stamp, the comments' writing
+    // or over no writing the leak check reads are dropped (`nn::second_opinion`).
+    // Every block the pipeline blacked stays black, and a page whose extra
+    // blocks pass §0's margin (5%) is held for a person.
+    let mut nn_held: Vec<String> = Vec::new();
+    if let (Some(c), None) = (cfg.nn_second_opinion.as_deref(), replay) {
+        if doc.iter().all(|p| p.ok) {
+            let teacher: Vec<Option<crate::util::Grid>> = doc.iter().map(|p| p.blocks.clone()).collect();
+            for (i, p) in doc.iter().enumerate() {
+                let t0 = std::time::Instant::now();
+                let (mut rec, add) = crate::nn::second_opinion_page(c, &pixels[i], p, templates)?;
+                rec["ms"] = json!(round_n(t0.elapsed().as_secs_f64() * 1000.0, 1));
+                nn_pages[i] = Some(rec);
+                nn_found[i] = add;
+            }
+            if nn_found.iter().any(|f| !f.is_empty()) {
+                doc = run(&found, &nn_found, &whole)?;
+                for i in 0..n {
+                    if nn_found[i].is_empty() {
+                        continue;
+                    }
+                    if let (Some(t), Some(b), Some(rec)) = (&teacher[i], &doc[i].blocks, nn_pages[i].as_mut()) {
+                        let (extra, kept, within) = crate::nn::margin(t, b);
+                        rec["extra_blocks"] = json!(extra);
+                        rec["teacher_blocks"] = json!(t.count());
+                        if !kept {
+                            nn_held.push(format!("page {}: stage B lost a block the pipeline blacked", number(i)));
+                        } else if !within {
+                            nn_held.push(format!("page {}: stage B would black {} more blocks than the pipeline's {}, over §0's margin of 5%: held for a person", number(i), extra, t.count()));
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // The review sees only redacted pages. What it finds still showing is
     // masked (signatures whole, numbers as any number) and the pages are
     // reviewed again; a page is published once a review finds nothing.
     let mut reviews: Vec<Value> = Vec::new();
     let mut unresolved: Vec<String> = Vec::new();
-    if let (Some(rv), true, None) = (cfg.reviewer.as_deref(), cfg.vlm_audit, replay) {
+    let local = cfg.local_review.as_deref();
+    if let (true, true, None) = (cfg.reviewer.is_some() || local.is_some(), cfg.vlm_audit, replay) {
         // Pages held only because a column's place or masking couldn't be
         // confirmed: those columns (and their table's signatures) hidden
         // whole, then reviewed like any other.
@@ -450,7 +515,7 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
                     whole[i] = p.unsure.clone();
                 }
             }
-            doc = run(&found, &whole)?;
+            doc = run(&found, &nn_found, &whole)?;
         }
         if doc.iter().all(|p| p.ok) {
             let mut clean = false;
@@ -458,26 +523,52 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
                 let mut fresh = false;
                 for (i, p) in doc.iter().enumerate() {
                     let img = p.image.as_ref().unwrap();
-                    let r = rv.finder.find(img, review_area(p, templates, img.cols(), img.rows()), &rv.checker, &cfg.mask)?;
+                    let area = review_area(p, templates, img.cols(), img.rows());
                     let mut rec = json!({"page": i + 1, "round": round + 1});
-                    for (k, x) in r.record.as_object().unwrap() {
-                        rec[k] = x.clone();
-                    }
-                    // spots already black are not asked about: no crop sent
-                    let checked = r.record["spots"].as_array().map(|s| s.iter().filter(|x| !x["what"].as_str().unwrap_or("").ends_with("already black")).count()).unwrap_or(0);
-                    let (id, region) = cfg.transfer(crate::legal::Transfer {
-                        host: &rv.finder.s.host,
-                        model: &format!("{} (checks: {})", rv.finder.s.model, rv.checker.s.model),
-                        purpose: "review",
-                        data: format!("the redacted page from the declaration down, and zoomed crops of it around {} spot(s): names and parties of officers and agents, ID and phone numbers and signatures masked as the manifest's settings record", checked),
-                        document: rel,
-                        page: number(i),
-                        images: r.record["image_sent_sha256"].as_str().map(|s| vec![s.to_string()]).unwrap_or_default(),
-                    })?;
-                    rec["host_region"] = json!(region);
-                    if let Some(id) = id {
-                        rec["transfer"] = json!(id);
-                    }
+                    let r = match local {
+                        // stage C: on this machine, on the area the review looks at
+                        Some(c) => {
+                            let t0 = std::time::Instant::now();
+                            // the comments box's policy reads the writing
+                            // showing: the original less the blocks now blacked
+                            let pg = match p.blocks.as_ref() {
+                                Some(b) => Some(crate::nn::ReviewPage::new(&pixels[i], b, &p.template, p.h.as_ref(), templates)?),
+                                None => None,
+                            };
+                            let mut r = crate::nn::review(c, img, pg.as_ref())?;
+                            rec["ms"] = json!(round_n(t0.elapsed().as_secs_f64() * 1000.0, 1));
+                            r.found.retain(|f| crate::nn::centre_in(&f.rect, area));
+                            for (k, x) in r.record.as_object().unwrap() {
+                                rec[k] = x.clone();
+                            }
+                            rec["area"] = json!(area);
+                            rec["host_region"] = json!("local");
+                            r
+                        }
+                        None => {
+                            let rv = cfg.reviewer.as_deref().unwrap();
+                            let r = rv.finder.find(img, area, &rv.checker, &cfg.mask)?;
+                            for (k, x) in r.record.as_object().unwrap() {
+                                rec[k] = x.clone();
+                            }
+                            // spots already black are not asked about: no crop sent
+                            let checked = r.record["spots"].as_array().map(|s| s.iter().filter(|x| !x["what"].as_str().unwrap_or("").ends_with("already black")).count()).unwrap_or(0);
+                            let (id, region) = cfg.transfer(crate::legal::Transfer {
+                                host: &rv.finder.s.host,
+                                model: &format!("{} (checks: {})", rv.finder.s.model, rv.checker.s.model),
+                                purpose: "review",
+                                data: format!("the redacted page from the declaration down, and zoomed crops of it around {} spot(s): names and parties of officers and agents, ID and phone numbers and signatures masked as the manifest's settings record", checked),
+                                document: rel,
+                                page: number(i),
+                                images: r.record["image_sent_sha256"].as_str().map(|s| vec![s.to_string()]).unwrap_or_default(),
+                            })?;
+                            rec["host_region"] = json!(region);
+                            if let Some(id) = id {
+                                rec["transfer"] = json!(id);
+                            }
+                            r
+                        }
+                    };
                     // with stamps kept, writing on a stamp stays visible
                     // (the stamp rule lifts any mask there): not the
                     // review's to mask. Otherwise every spot found is
@@ -503,13 +594,14 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
                 if round == cfg.vlm_rounds {
                     break;
                 }
-                doc = run(&found, &whole)?;
+                doc = run(&found, &nn_found, &whole)?;
                 if !doc.iter().all(|p| p.ok) {
                     break;
                 }
             }
             if !clean && doc.iter().all(|p| p.ok) {
-                unresolved.push(format!("the vision review still finds PII after {} round(s) of masking it", cfg.vlm_rounds));
+                let who = if local.is_some() { "the local review" } else { "the vision review" };
+                unresolved.push(format!("{} still finds PII after {} round(s) of masking it", who, cfg.vlm_rounds));
             }
         }
     }
@@ -521,12 +613,16 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
     }
     problems.extend(document_rules(&doc, templates));
     problems.extend(unresolved);
+    problems.extend(nn_held);
 
     report["pages"] = Value::Array(doc.iter().map(page_report).collect());
     if !problems.is_empty() {
         report["reason"] = json!(problems.join("; "));
         if !reviews.is_empty() {
             report["vlm_review"] = Value::Array(reviews);
+        }
+        if nn_pages.iter().any(|r| r.is_some()) {
+            report["nn"] = json!(nn_pages);
         }
         let redacted = doc.iter().filter_map(|p| p.image.clone()).collect();
         return Ok(Outcome { ok: false, report, manifest: None, pdf: None, redacted_pages: redacted, source_pages: pages });
@@ -593,6 +689,12 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
         }
         if !spots[i].is_empty() {
             mp["spot_masks"] = json!(spots[i]);
+        }
+        if let Some(r) = &nn_pages[i] {
+            mp["nn"] = r.clone();
+        }
+        if !nn_found[i].is_empty() {
+            mp["nn_found"] = json!(nn_found[i].iter().map(|f| f.to_value()).collect::<Vec<_>>());
         }
         mpages.push(mp);
         reds.push(red);
@@ -733,6 +835,7 @@ mod tests {
             templates: String::new(), out: String::new(), review: String::new(), align: AlignSettings::default(), mask: MaskSettings::default(),
             strict_structure: false, generic: true, vlm_audit: false, vlm_fallback: false, reviewer: None, vlm_rescue: false, vlm_rounds: 2,
             pdf_signer: None, orient: None, controller: None, transfers: None, kenya_hosts: vec![], supersedes: vec![], notice: true, spot_masks: vec![],
+            nn_second_opinion: None, local_review: None,
         }
     }
 

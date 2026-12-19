@@ -16,10 +16,14 @@ band across a stamp was blacked).
 
 From the teacher's labels: fields with writing are boxes, cells read as
 empty are background; stamps, results regions, the agents table, comments
-and declaration as labelled; names are never labelled, so never known. A
-held page has no labels: it is cached (for the shadow run) but has no
-targets. From synthetic labels: every box but empty cells; every class
-known.
+and declaration as labelled; names are never labelled, so never known, and
+neither is the comments box's writing (`comment_text`). A held page has no
+labels: it is cached (for the shadow run) but has no targets. From
+synthetic labels: every box but empty cells; every class known, and the
+comments box's handwritten words as `comment_text` boxes (from the exact pen
+mask: the pen inside the comments box outside every labelled field,
+letters joined into words and lines), so that comment writing has a class
+of its own and is not read as a signature (milestone 4).
 
 Real pages are personal data: the cache stays with the datasets, outside
 the repository, owner-only.
@@ -58,8 +62,54 @@ def teacher_turn(labels):
     return int(t) % 360
 
 
-def targets(labels, source_kind):
-    """(m1, known, boxes on the page as stored, turn) from a page's labels."""
+COMMENT_FIELDS = ("signature", "id_number", "phone_number", "name", "stamp")
+
+
+def comment_text_boxes(labels, mask):
+    """The handwritten words of a synthetic page's comments box, as boxes
+    (x0, y0, x1, y1, page px): pen pixels (mask bit 2) inside the comments
+    box and outside every labelled field (grown by 3 px), joined across
+    gaps of about 1.5% of the page's width, each group at least 0.8% of the
+    page's long side high (10 px at 1,280), 12 px wide and 30 ink pixels
+    (smaller pieces are the edges of the agents' last row)."""
+    com = [b["box"] for b in labels.get("boxes", []) if b.get("class") == "comments"]
+    if not com or mask is None:
+        return []
+    h, w = mask.shape[:2]
+    pen = (mask & 2) > 0
+    other = np.zeros((h, w), bool)
+    for b in labels.get("boxes", []):
+        if b.get("class") in COMMENT_FIELDS and not b.get("empty"):
+            x0, y0, x1, y1 = (int(round(v)) for v in b["box"])
+            other[max(0, y0 - 3):min(h, y1 + 3), max(0, x0 - 3):min(w, x1 + 3)] = True
+    k = max(5, int(round(0.015 * w)))
+    min_h = max(6, int(round(0.008 * max(h, w))))
+    out = []
+    for cb in com:
+        x0, y0, x1, y1 = (int(round(v)) for v in cb)
+        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+        if x1 - x0 < 4 or y1 - y0 < 4:
+            continue
+        ink = (pen[y0:y1, x0:x1] & ~other[y0:y1, x0:x1]).astype(np.uint8)
+        if not ink.any():
+            continue
+        joined = cv2.dilate(ink, np.ones((3, k), np.uint8))
+        n, lab, st, _ = cv2.connectedComponentsWithStats(joined, connectivity=8)
+        for i in range(1, n):
+            sel = (lab == i) & (ink > 0)
+            if int(sel.sum()) < 30:
+                continue
+            ys, xs = np.nonzero(sel)
+            bx0, by0, bx1, by1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+            if min(by1 - by0, bx1 - bx0) < min_h or max(by1 - by0, bx1 - bx0) < 12:
+                continue
+            out.append([x0 + bx0, y0 + by0, x0 + bx1, y0 + by1])
+    return out
+
+
+def targets(labels, source_kind, mask=None):
+    """(m1, known, boxes on the page as stored, turn) from a page's labels
+    (and, for a synthetic page, its mask: the comments' words)."""
     page = labels["page"]
     held = bool(page.get("held"))
     if source_kind == "synthetic":
@@ -88,6 +138,9 @@ def targets(labels, source_kind):
             continue
         ignore = bool(b.get("stamp_band"))
         boxes.append([CLASSES.index(c), x0, y0, x1, y1, ignore])
+    if source_kind == "synthetic":
+        for x0, y0, x1, y1 in comment_text_boxes(labels, mask):
+            boxes.append([CLASSES.index("comment_text"), x0, y0, x1, y1, False])
     return m1, known, boxes, turn
 
 
@@ -111,7 +164,10 @@ def build(datasets, out, side=SIDE, quality=QUALITY, append=False):
                 if cid in have:
                     continue
                 labels = ds.labels(e)
-                m1, known, boxes, turn = targets(labels, ds.kind)
+                mask = None
+                if ds.kind == "synthetic" and ds.mask_path(e) and os.path.exists(ds.mask_path(e)):
+                    mask = cv2.imread(ds.mask_path(e), cv2.IMREAD_UNCHANGED)
+                m1, known, boxes, turn = targets(labels, ds.kind, mask)
                 rgb = pre.read(ds.image_path(e))
                 h0, w0 = rgb.shape[:2]
                 up = pre.turn_upright(rgb, turn)

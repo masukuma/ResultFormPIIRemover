@@ -10,7 +10,10 @@ model), and the stem trained by gradient descent as a baseline
 milestone 3: M1 and M2 trained small on the CPU (student S_0), exported to
 ONNX, run in the shadow of the pipeline on the real corpus (stage A), and
 the first disagreement report
-([below](#milestone-3-m1-and-m2-stage-a)).
+([below](#milestone-3-m1-and-m2-stage-a)). And milestone 4: rounds 1 and 2,
+the networks in `rfpii` itself (stage B's second opinion, stage C's local
+reviewer R1) and a repair of M2's head each round
+([below](#milestone-4-rounds-to-stage-b-and-c-the-local-reviewer)).
 
 What is here:
 
@@ -32,6 +35,7 @@ What is here:
 | `stems/` | the three stems' weights (`written.npz` by the local model, `hand.npz`, `trained.npz`; 8–11 kB each), their scores (`scores.json`; `scores-synthetic.json`, the synthetic pages made again and re-scored under the current test) and the session's summary (`session.json`) |
 | `rfpii_nn/corpus.py`, `cache.py`, `models.py`, `pre.py`, `train.py` | milestone 3: sample and extract the corpus safely; the page cache; M1 and M2; training and ONNX export |
 | `rfpii_nn/shadow.py`, `disagree.py`, `score.py`, `registry.py` | the stage A shadow; the disagreement report and the gate; the gold-set scores; the model registry |
+| `rfpii_nn/review.py`, `m2wsp.py`, `golden.py` | milestone 4: the local reviewer R1; the repair of M2's head; golden vectors for the Rust loader |
 | `run.py`, `recipes/`, `cards/`, `registry.json` | the isolated runner (`python3 -I nn/run.py rfpii_nn.MODULE`); the training recipes; the model cards; every model version and its stage (weights are not in the repository) |
 | `tests/` | `python3 -m pytest -q` (in `nn/`); or `python3 -m unittest discover -s nn/tests -t nn` from the root |
 
@@ -656,6 +660,152 @@ in the work folder: the counts by kind are what goes in the write-up.
 
 The viewer shows a report's flags on its pages (`--report`): a dashed
 amber box and a line each, read-only.
+
+## Milestone 4: rounds to stage B and C, the local reviewer
+
+NEURAL.md §11.4: the student trained again from the last round (S_1 from
+S_0, then S_2), the networks wired into `rfpii` itself (the Rust loader,
+stage B, stage C), the local reviewer R1, and a repair of M2's head by the
+local language model each round, confirmed or rejected by the next
+training round. What it reached is in NEURAL.md §12 ("Milestone 4").
+
+| | |
+|---|---|
+| `rust/src/nn.rs` | the Rust loader: M1, M2 and R1 from a model folder whose ONNX files' SHA-256s must be versions in `nn/registry.json` (compiled in), at the stage asked or above; the pre-processing of `pre.py`, the decoding of `models.decode`; stage B's second opinion and stage C's review |
+| `rfpii redact --nn-stage-b DIR` | stage B: M2's field boxes over writing the pipeline left visible are masked too (the union, never less), outside results regions and stamps, and in the comments box only a signature the model and the rules both take for one (the owner's policy); a page whose extra blocks pass §0's 5% margin is held; the manifest (`nn`, `nn_found`) and the ledger (`nn`) record the models and their SHA-256s, and `verify --rerun` replays the finds |
+| `rfpii redact --vlm-audit --local-review DIR` | stage C: the local review in place of the cloud review (find with M2 on the published page, check each field's crop with R1; finds become spot masks); nothing leaves the machine |
+| `--nn-unpromoted` | runs models registered below the stage asked, to measure them (the settings are off by default and refused below their stage otherwise) |
+| job file `networks: {models: DIR, second_opinion: true, local_review: true}` | the same in `rfpii job`: stage B on every redact call, stage C in the review of risky pages and the leak-rate sample |
+| `rfpii_nn/review.py` | R1, the leak checker: crops (synthetic redacted pages; real published pages with leaks planted on a copy), training, export, and the review measured end to end |
+| `rfpii_nn/promote.py` | the gate for stages B and C (the owner's decision): §6.2's targets on the gold set, the flagged-disagreement rule, and every leak planted on held-out real redacted pages found, at least 199 |
+| `rfpii_nn/m2wsp.py` | the weight-space tools over M2's programmable part (print, probe, try, diff), a repair session with the local language model, and `apply` (S_k') |
+| `rfpii_nn/golden.py`, `tests/fixtures/nn/` | golden vectors for `rust/tests/nn_golden.rs`: two synthetic pages, the tensors' SHA-256s and the models' outputs |
+| `recipes/m1-r1.json`, `m2-r1.json`, `r1.json` | round 1's recipes (from the last round's weights) and R1's |
+
+### A round k, step by step
+
+As round 0, from the last round's weights (`--init`), with comments'
+writing as a class of its own (`comment_text`, from the pen mask of
+synthetic pages), teacher B's published pages and synthetic Form 34B
+results pages:
+
+```sh
+# data: synthetic results pages for M1; redacted synthetic pages (for M2 and R1); both teachers cached
+$B dataset synth --out $W/synth-results --count 400 --seed 20000 --max-side 1280 \
+    --templates-only form34b_2022_results,form34b_2022_results_b,form34b_2022_results_layout_b,form34b_2022_results_layout_c
+$B dataset synth --out $W/synth-red-0 --count 200 --seed 100000 --redacted --max-side 1280
+$R rfpii_nn.cache --dataset $W/teacher-a --out $W/cache-a     # and teacher-b, and the synthetic sets
+# train from the last round, export, shadow, report (against the last round's summary), scores
+$R rfpii_nn.train m2 --cache $W/cache-a --cache $W/cache-b --cache $W/cache-s --gold $W/gold \
+    --recipe nn/recipes/m2-r1.json --init $W/s0 --out $W/s1
+$R rfpii_nn.train m1 ... --recipe nn/recipes/m1-r1.json --init $W/s0 --out $W/s1
+$R rfpii_nn.train export --run $W/s1 --check-cache $W/cache-a
+$R rfpii_nn.disagree ... --models $W/s1 --trained $W/s1/m2_data_list.txt --previous $W/report/summary.json --out $W/s1/report
+
+# the local reviewer: crops, R1, its export, and the review measured on the test split
+$R rfpii_nn.review crops --synthetic $W/synth-red-0 --synthetic $W/synth-red-1 --teacher $W/teacher-a --teacher $W/teacher-b \
+    --manifests $W/run-a/public --manifests $W/run-b/public --templates templates --gold $W/gold --max-real 1500 --out $W/r1-crops
+$R rfpii_nn.review train --crops $W/r1-crops --recipe nn/recipes/r1.json --out $W/s1
+$R rfpii_nn.review export --run $W/s1
+$R rfpii_nn.review measure --models $W/s1 --synthetic $W/synth-red-0 --synthetic $W/synth-red-1 --teacher $W/teacher-a \
+    --teacher $W/teacher-b --manifests $W/run-a/public --manifests $W/run-b/public --templates templates --gold $W/gold \
+    --split test --out $W/s1/review-test.json
+
+# a repair of M2's head (§5): prepare, a session with the local model, S_k' (then shadow, report and scores as any version)
+$R rfpii_nn.m2wsp prepare --run $W/s1 --shadow $W/s1/shadow.jsonl --report $W/s1/report \
+    --dataset $W/teacher-a --dataset $W/teacher-b --fault comments_signature --out $W/s1-repair
+$R rfpii_nn.m2wsp session --prep $W/s1-repair --model MODEL.gguf --out $W/s1-repair/session
+$R rfpii_nn.m2wsp apply --run $W/s1 --edit $W/s1-repair/session/answer.json --out $W/s1r
+
+# the gate for B and C (planted-leak tests; register at B or C only if it passes)
+$R rfpii_nn.promote --run $W/s1 --review $W/s1/review-test.json
+
+# register (stage A until the gate says otherwise), build rfpii with the registry, run it
+$R rfpii_nn.registry add --run $W/s1 --version S_1 --stage A --round 1 --where "HOST:$W/s1" --reviewer $W/s1
+(cd rust && CARGO_BUILD_JOBS=2 cargo build --release)
+rust/target/release/rfpii redact $SRC --templates templates --out $OUT --nn-stage-b $W/s1 --vlm-audit --local-review $W/s1 --nn-unpromoted
+
+# golden vectors, when pre.py or the models change on purpose (the committed
+# ones were made with round 2's folder: S_2's M2 and R1, M1 of S_1)
+$R rfpii_nn.golden --out nn/tests/fixtures/nn/golden.json --models $W/s2
+RFPII_NN_MODELS=$W/s2 cargo test --release --test nn_golden    # without it, the outputs test skips and says so
+```
+
+### The Rust loader
+
+`nn::check` reads a model folder's `m1.onnx`, `m2.onnx` (and `r1.onnx` for
+stage C), hashes each and looks the hash up in the registry compiled into
+the binary: a file that is no version of its model is refused, and so is a
+version below the stage asked, unless `--nn-unpromoted`. M2's input side,
+classes and thresholds, and R1's find and check thresholds, come from the
+registry entry, not from the folder. Sessions are made once per worker
+thread, one thread each, with ONNX Runtime's basic graph optimisations, as
+in Python. The pre-processing is a port of `pre.py` (decoding as stored,
+RGB, Python's rounding of sizes, `INTER_AREA` when shrinking, the scaling
+in float32, zero padding); `tests/nn_golden.rs` checks each input tensor's
+SHA-256 against Python's and, with the weights, each output within the
+tolerance in `golden.json` (logits 1e-3, probabilities 1e-4, boxes 0.15 px,
+scores 2e-4).
+
+### Stage B: what is added
+
+On each page the pipeline publishes, M2's field boxes (at its thresholds,
+on the page stood up by M1, put back on the page as stored) are decided one
+by one (`nn::second_opinion`, the counts in the manifest's `nn` record):
+already masked by the pipeline; touching a results region (grown by 4 px
+for a signature, 12 px otherwise) or inside a stamp: dropped, as the
+protected-region gate would; no writing the leak check would read showing
+in it: dropped; a signature in the comments box (at least half inside M2's
+comments box or the template's comments area): added only when the model
+and the rules both take it for one (the owner's policy: M2 doesn't read it
+as the comments' writing, and the writing showing has the pipeline's shape
+of a signature in the comments, `nn::rules_signature`), left as it is when
+neither does (the comments' writing) or only one does (flagged in the
+round's report); otherwise added, as a review's find is (a signature whole,
+a number as any number). The page is redacted again with the additions;
+every block the pipeline blacked must still be black, and a page whose new
+blocks are more than 5% of the pipeline's is held for a person (§0's
+margin).
+
+### Stage C: the local review
+
+On a published page, the review finds the fields with M2 at lower
+thresholds for the field classes (R1's find thresholds, 0.15) and checks
+each with R1, a 0.25 M-parameter CNN on a 64 x 256 crop (the box grown by
+0.6% of the page's long side): `ok`, `leak_signature` or `leak_number`. A
+field whose leak share reaches R1's check threshold (chosen on the
+validation pages: the largest under which every validation leak is found)
+is a find, masked as a spot mask, and the page is reviewed again, as with
+the cloud review. In the comments box a find is kept only when the rules
+take the writing showing for a signature too (as stage B; the spot's record
+says which readings agreed); comment text stays readable. In `rfpii job`, the local reviewer takes the vision
+model's place for risky pages and the leak-rate sample; its findings are
+journalled as `local review` and need no transfer.
+
+R1's crops: from synthetic redacted pages, each field labelled by what its
+own ink shows; from real pages T0 published (its blacked blocks put back on
+the original), with leaks planted on a copy: on 60% of pages one to three
+masked fields have their mask undone or cut back (a signature half shown,
+a number 70% shown), kept only where the writing the leak check reads then
+shows. Splits follow the pages' constituencies (real) and seeds
+(synthetic): R1 trains on `train`, picks its threshold on `val`, and is
+measured on `test`, never seen.
+
+### The repair session
+
+`m2wsp` gives the tools of milestone 2 over M2's programmable part, the
+head's last 1x1 convolution (32 features to 10 classes), its biases and the
+thresholds: 340 numbers. `prepare` computes the head's features once on
+the fault's pages (those with a flagged disagreement of the fault's kind)
+and on 150 regression pages; the session shows the language model the part
+as text, the fault in words, and statistics of the features at the fault's
+boxes against agreed ones (never a page); each reply ends with an edit as
+JSON (no code runs), which is tried on the prepared pages and scored:
+fault boxes fixed, agreed fields lost, new field boxes. At most 1% of the
+numbers may change (3). The best passing edit is applied to a copy of the
+run (`apply`: `m2.pt`, the thresholds, a fresh ONNX export; M1 kept as it
+was), registered as S_k', measured as any version, and the next training
+round starts from it: the repair is kept if that round keeps the fix.
 
 ## Personal data (NEURAL.md §10)
 

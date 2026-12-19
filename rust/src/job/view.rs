@@ -130,7 +130,7 @@ pub struct CropArgs<'a> {
 
 /// The rectangle of `region` on page `p` (a manifest's page record), image
 /// px x, y, w, h: from its template and alignment, else the whole page.
-fn region_rect(region: Region, p: &Value, templates: &[Template], w: i32, h: i32) -> [i32; 4] {
+pub fn region_rect(region: Region, p: &Value, templates: &[Template], w: i32, h: i32) -> [i32; 4] {
     let t = templates.iter().find(|t| p["template"].as_str() == Some(t.name.as_str()));
     let hh: Option<[[f64; 3]; 3]> = serde_json::from_value(p["alignment"]["H"].clone()).ok();
     let rect = match (region, t) {

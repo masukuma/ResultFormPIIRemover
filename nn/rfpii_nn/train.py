@@ -180,6 +180,34 @@ def photometric(rgb, rng):
     return x
 
 
+def init_from(torch, model, run_dir, name):
+    """Start from the previous round's weights (NEURAL.md §6: S_k is trained
+    from S_(k-1)): RUN/NAME.pt, as saved by a run. A layer whose shape grew
+    (M2's `hm_out` when a class is added) keeps the old rows and leaves the
+    new ones as initialised. Returns what was loaded, for run.json: None
+    when starting from scratch."""
+    if not run_dir:
+        return None
+    path = os.path.join(run_dir, name + ".pt")
+    with open(path, "rb") as f:
+        sha = hashlib.sha256(f.read()).hexdigest()
+    ck = torch.load(path, map_location="cpu", weights_only=False)
+    own = model.state_dict()
+    grown = []
+    for k, v in ck["state"].items():
+        if k not in own:
+            raise ValueError("%s: %s is not in this model" % (path, k))
+        if tuple(v.shape) == tuple(own[k].shape):
+            own[k] = v
+        elif v.ndim == own[k].ndim and v.shape[0] < own[k].shape[0] and tuple(v.shape[1:]) == tuple(own[k].shape[1:]):
+            own[k][: v.shape[0]] = v
+            grown.append(k)
+        else:
+            raise ValueError("%s: %s has shape %s, the model %s" % (path, k, tuple(v.shape), tuple(own[k].shape)))
+    model.load_state_dict(own)
+    return {"run": os.path.basename(os.path.normpath(run_dir)), "file": name + ".pt", "sha256": sha, "grown": grown}
+
+
 # --- M1 -------------------------------------------------------------------------------------------
 
 def m1_small(caches_lines):
@@ -238,12 +266,13 @@ def train_m1(a):
     s_val = m1_small(val)
     load_s = time.time() - t0
     model = models.build_m1(recipe.get("width", 1.0), recipe.get("bottleneck", 128))
+    init = init_from(torch, model, a.init, "m1")
     opt = torch.optim.AdamW(model.parameters(), lr=recipe["lr"], weight_decay=recipe.get("weight_decay", 0.01))
     steps = int(recipe["epochs"] * len(train) / recipe["batch"])
     warm = recipe.get("warmup", 100)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / warm) * 0.5 * (1 + math.cos(math.pi * min(s, steps) / steps)))
     ce = torch.nn.CrossEntropyLoss(ignore_index=-1)
-    ckpt = Checkpoint(torch, os.path.join(a.out, "m1.ckpt"), recipe, dl_sha, recipe.get("checkpoint_minutes", 10))
+    ckpt = Checkpoint(torch, os.path.join(a.out, "m1.ckpt"), dict(recipe, init=init), dl_sha, recipe.get("checkpoint_minutes", 10))
     start, losses, before = ckpt.load(model, opt, sched, rng)
     t1 = time.time()
     model.train()
@@ -271,7 +300,7 @@ def train_m1(a):
            "data": {"caches": [os.path.basename(os.path.normpath(c)) for c in a.cache], "train_pages": len(train), "val_pages": len(val),
                     "train_by_source": count_by(train, "source_kind"), "data_list_sha256": dl_sha,
                     "excluded_by_gold": "reference set and synthetic gold seeds (gold.Exclusion)"},
-           "steps": steps, "seconds_loading": round(load_s, 1), "seconds_training": round(train_s, 1),
+           "init": init, "steps": steps, "seconds_loading": round(load_s, 1), "seconds_training": round(train_s, 1),
            "loss_first_50": round(float(np.mean(losses[:50])), 4), "loss_last_50": round(float(np.mean(losses[-50:])), 4),
            "resumed_from_step": start or None, "val": val_scores}
     merge_run(a.out, "m1", run)
@@ -349,14 +378,14 @@ def m2_sample(store, line, rng, augment, canvas=CANVAS, side=pre.M2_SIDE):
     return x.transpose(2, 0, 1), out
 
 
-def m2_batch(stores, lines, idx, rng, augment=True, canvas=CANVAS):
+def m2_batch(stores, lines, idx, rng, augment=True, canvas=CANVAS, classes=None):
     xs, hms, igns, regs, wts, known = [], [], [], [], [], []
-    C = len(models.CLASSES)
+    C = len(models.CLASSES) if classes is None else int(classes)
     for i in idx:
         x, boxes = m2_sample(stores[i], lines[i], rng, augment, canvas)
-        hm, ign, reg, wt = models.m2_targets(boxes, canvas[0], canvas[1])
+        hm, ign, reg, wt = models.m2_targets(boxes, canvas[0], canvas[1], classes=C)
         kn = np.zeros((C, 1, 1), np.float32)
-        kn[lines[i]["known"]] = 1
+        kn[[k for k in lines[i]["known"] if k < C]] = 1
         xs.append(x), hms.append(hm), igns.append(ign), regs.append(reg), wts.append(wt), known.append(kn)
     return [np.stack(v) for v in (xs, hms, igns, regs, wts, known)]
 
@@ -423,19 +452,21 @@ def train_m2(a):
     st_val = m2_store(val, side)
     load_s = time.time() - t0
     model = models.m2_from_recipe(recipe)
+    C = int(recipe.get("classes", models.CLASSES_S0))
+    init = init_from(torch, model, a.init, "m2")
     opt = torch.optim.AdamW(model.parameters(), lr=recipe["lr"], weight_decay=recipe.get("weight_decay", 0.0005))
     steps = recipe.get("steps") or int(recipe["epochs"] * len(train) / recipe["batch"])
     warm = recipe.get("warmup", 200)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / warm) * 0.5 * (1 + math.cos(math.pi * min(s, steps) / steps)))
     budget = recipe.get("minutes")
-    ckpt = Checkpoint(torch, os.path.join(a.out, "m2.ckpt"), recipe, dl_sha, recipe.get("checkpoint_minutes", 10))
+    ckpt = Checkpoint(torch, os.path.join(a.out, "m2.ckpt"), dict(recipe, init=init), dl_sha, recipe.get("checkpoint_minutes", 10))
     start, losses, before = ckpt.load(model, opt, sched, rng)
     t1 = time.time()
     model.train()
     done = start
     for step in range(start, steps):
         idx = rng.integers(0, len(train), recipe["batch"])
-        x, hm, ign, reg, wt, kn = (torch.from_numpy(v) for v in m2_batch(st_train, train, idx, rng, True, canvas))
+        x, hm, ign, reg, wt, kn = (torch.from_numpy(v) for v in m2_batch(st_train, train, idx, rng, True, canvas, C))
         out_hm, out_box = model(x)
         mask = kn * (1 - ign)
         lh = focal_loss(torch, out_hm, hm, mask)
@@ -458,15 +489,15 @@ def train_m2(a):
             break
     train_s = before + time.time() - t1
     model.eval()
-    preds = m2_predict_lines(model, st_val, val, torch, side)
-    thresholds, val_scores = m2_choose_thresholds(preds, val, recipe.get("iou", 0.3))
+    preds = m2_predict_lines(model, st_val, val, torch, side, classes=C)
+    thresholds, val_scores = m2_choose_thresholds(preds, val, recipe.get("iou", 0.3), classes=C)
     torch.save({"state": model.state_dict(), "recipe": recipe, "thresholds": thresholds}, os.path.join(a.out, "m2.pt"))
     run = {"model": "M2", "created": now(), "recipe": recipe, "recipe_file": os.path.basename(a.recipe), "seed": seed,
            "commit": commit(), "versions": versions(), "params": models.n_params(model),
            "data": {"caches": [os.path.basename(os.path.normpath(c)) for c in a.cache], "train_pages": len(train), "val_pages": len(val),
                     "train_by_source": count_by(train, "source_kind"), "data_list_sha256": dl_sha,
                     "excluded_by_gold": "reference set and synthetic gold seeds (gold.Exclusion)"},
-           "steps_planned": steps, "steps": done, "seconds_loading": round(load_s, 1), "seconds_training": round(train_s, 1),
+           "init": init, "steps_planned": steps, "steps": done, "seconds_loading": round(load_s, 1), "seconds_training": round(train_s, 1),
            "loss_first_25": [round(float(v), 4) for v in np.mean(losses[:25], axis=0)],
            "loss_last_25": [round(float(v), 4) for v in np.mean(losses[-25:], axis=0)],
            "resumed_from_step": start or None, "thresholds": thresholds, "val": val_scores}
@@ -475,7 +506,7 @@ def train_m2(a):
     print(json.dumps({"m2_val": val_scores, "thresholds": thresholds}))
 
 
-def m2_predict_lines(model, stores, lines, torch, side, low=0.05):
+def m2_predict_lines(model, stores, lines, torch, side, low=0.05, classes=None):
     """Every box above `low` on each page (cache px), for choosing thresholds."""
     out = []
     with torch.no_grad():
@@ -486,7 +517,7 @@ def m2_predict_lines(model, stores, lines, torch, side, low=0.05):
             x = np.zeros((pre.padded(h), pre.padded(w), 3), np.float32)
             x[:h, :w] = pre.normalise(img)
             hm, box = model(torch.from_numpy(x.transpose(2, 0, 1)[None].copy()))
-            dets = models.decode(hm[0].numpy(), box[0].numpy(), [low] * len(models.CLASSES), scale=s, size=(l["w"], l["h"]))
+            dets = models.decode(hm[0].numpy(), box[0].numpy(), [low] * int(hm.shape[1]), scale=s, size=(l["w"], l["h"]))
             out.append(dets)
     return out
 
@@ -506,12 +537,13 @@ def match_count(truth, pred, bar):
     return len(ut), sorted(up)
 
 
-def m2_choose_thresholds(preds, lines, bar):
+def m2_choose_thresholds(preds, lines, bar, classes=None):
     """Each class's score threshold: the one with the best F1 at IoU `bar`
     on the validation pages, from 0.1 to 0.7."""
     grid = [round(0.1 + 0.05 * i, 2) for i in range(13)]
     thresholds, scores = [], {}
-    for ci, c in enumerate(models.CLASSES):
+    n = len(models.CLASSES) if classes is None else int(classes)
+    for ci, c in enumerate(models.CLASSES[:n]):
         best = None
         for t in grid:
             tp = nt = npred = 0
@@ -619,7 +651,7 @@ def export(run_dir, opset=17, check_images=()):
             if name == "m1":
                 same &= models.m1_answer(*(o[0] for o in pt)) == models.m1_answer(*(o[0] for o in ox))
             else:
-                th = [0.3] * len(models.CLASSES)
+                th = [0.3] * int(pt[0].shape[1])
                 a_ = models.decode(pt[0][0], pt[1][0], th)
                 b_ = models.decode(ox[0][0], ox[1][0], th)
                 same &= len(a_) == len(b_) and all(p["class"] == q["class"] and np.allclose(p["box"], q["box"], atol=0.25) for p, q in zip(a_, b_))
@@ -641,6 +673,7 @@ def main(argv=None):
         p.add_argument("--gold", required=True)
         p.add_argument("--recipe", required=True)
         p.add_argument("--out", required=True)
+        p.add_argument("--init", help="the previous round's run: start from its weights (NEURAL.md §6, S_k from S_(k-1))")
     e = sub.add_parser("export")
     e.add_argument("--run", required=True)
     e.add_argument("--check-cache", help="a cache whose first pages also check the export")

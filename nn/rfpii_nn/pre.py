@@ -15,6 +15,10 @@ import numpy as np
 M1_SIDE = 384
 M2_SIDE = 768
 MULTIPLE = 32
+# R1, the local reviewer's checker (milestone 4): a field's crop, the box
+# grown by R1_GROW of the page's long side all round, fitted into R1_H x R1_W
+R1_H, R1_W = 64, 256
+R1_GROW = 0.006
 
 
 def decode(data):
@@ -101,3 +105,42 @@ def boxes_upright(boxes, w, h, turn):
             W, H = H, W
         out.append([x0, y0, x1, y1])
     return out
+
+
+def r1_crop(rgb, box):
+    """R1's crop of `box` (x0, y0, x1, y1) on an RGB page, before scaling:
+    the box grown by `R1_GROW` of the page's long side all round, to whole
+    px inside the page, fitted into R1_H x R1_W (`INTER_AREA` when
+    shrinking, `INTER_LINEAR` when growing; sizes rounded as Python rounds).
+    Returns the crop (uint8, at most R1_H x R1_W)."""
+    import math
+    h, w = rgb.shape[:2]
+    g = R1_GROW * max(w, h)
+    x0 = min(max(math.floor(box[0] - g), 0), w - 1)
+    y0 = min(max(math.floor(box[1] - g), 0), h - 1)
+    x1 = max(min(math.ceil(box[2] + g), w), x0 + 1)
+    y1 = max(min(math.ceil(box[3] + g), h), y0 + 1)
+    crop = rgb[y0:y1, x0:x1]
+    cw, ch = x1 - x0, y1 - y0
+    s = min(R1_W / cw, R1_H / ch)
+    nw = min(max(1, int(round(cw * s))), R1_W)
+    nh = min(max(1, int(round(ch * s))), R1_H)
+    if (nw, nh) == (cw, ch):
+        return np.ascontiguousarray(crop)
+    interp = cv2.INTER_AREA if nw < cw else cv2.INTER_LINEAR
+    return cv2.resize(np.ascontiguousarray(crop), (nw, nh), interpolation=interp)
+
+
+def r1_tensor(crops):
+    """(N, 3, R1_H, R1_W) float32 from crops: each scaled, at the top left,
+    0 (mid grey) elsewhere."""
+    out = np.zeros((len(crops), R1_H, R1_W, 3), np.float32)
+    for i, c in enumerate(crops):
+        out[i, : c.shape[0], : c.shape[1]] = normalise(c)
+    return out.transpose(0, 3, 1, 2).copy()
+
+
+def r1_input(rgb, boxes):
+    """R1's input for boxes on an RGB page (upright, as M2 read it)."""
+    return r1_tensor([r1_crop(rgb, b) for b in boxes])
+

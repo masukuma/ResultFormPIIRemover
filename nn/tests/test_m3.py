@@ -207,7 +207,7 @@ class ExportTest(unittest.TestCase):
             m1 = models.build_m1(0.5)
             m2 = models.build_m2()
             torch.save({"state": m1.state_dict(), "recipe": {"width": 0.5}}, os.path.join(d, "m1.pt"))
-            torch.save({"state": m2.state_dict(), "recipe": {"side": 256}, "thresholds": [0.3] * 9}, os.path.join(d, "m2.pt"))
+            torch.save({"state": m2.state_dict(), "recipe": {"side": 256, "classes": len(models.CLASSES)}, "thresholds": [0.3] * len(models.CLASSES)}, os.path.join(d, "m2.pt"))
             rng = np.random.default_rng(1)
             img = rng.integers(0, 255, (300, 210, 3), dtype=np.uint8)
             r = train.export(d, check_images=[img])

@@ -1,0 +1,13 @@
+{
+ "model": "M1",
+ "about": "Round 1 (student S_1): M1 started from S_0's weights, trained on the CPU on both teacher samples (A and B, the train split), the synthetic pages of round 0, synthetic results pages and redacted synthetic pages, each page shown turned by a random quarter turn",
+ "seed": 30311,
+ "threads": 4,
+ "width": 0.75,
+ "bottleneck": 128,
+ "batch": 32,
+ "epochs": 5,
+ "lr": 0.002,
+ "weight_decay": 0.01,
+ "warmup": 50
+}
