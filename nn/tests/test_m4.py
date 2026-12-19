@@ -45,6 +45,84 @@ class CommentsRuleTest(unittest.TestCase):
         self.assertFalse(disagree.comment_writing(box("id_number", [20, 20, 60, 40], 0.5), [com, text]))
 
 
+class CommentsPolicyTest(unittest.TestCase):
+    """The owner's decision of 19 December 2026: in the comments box, a
+    signature is masked when the model and the rules both take it for one;
+    comment text stays readable."""
+
+    def test_the_rules_take_a_joined_stroke_for_a_signature(self):
+        import cv2
+        h = 34.6
+        sig = np.zeros((60, 220), np.uint8)
+        cv2.ellipse(sig, (70, 30), (45, 12), 0, 0, 300, 1, 2)
+        cv2.line(sig, (110, 30), (170, 22), 1, 2)
+        ok, stroke, letters = disagree.rules_signature(sig > 0, h)
+        self.assertTrue(ok)
+        self.assertGreaterEqual(stroke, 1.4)
+        # block capitals: letter-sized pieces, no stroke wider than a letter
+        caps = np.zeros((60, 320), np.uint8)
+        for i, c in enumerate("NODISPU"):
+            cv2.putText(caps, c, (8 + 42 * i, 45), cv2.FONT_HERSHEY_SIMPLEX, 1.2, 1, 2)
+        self.assertFalse(disagree.rules_signature(caps > 0, h)[0])
+        # a straight line struck across is not a signature
+        line = np.zeros((60, 300), np.uint8)
+        cv2.line(line, (5, 30), (290, 33), 1, 3)
+        self.assertFalse(disagree.rules_signature(line > 0, h)[0])
+        self.assertEqual(disagree.rules_signature(np.zeros((10, 10), bool), h), (False, 0.0, 0))
+
+    def test_the_template_comments_area_is_the_comments_box_too(self):
+        sig = box("signature", [20, 220, 60, 240], 0.5)
+        text = box("comment_text", [15, 218, 120, 242], 0.7)
+        self.assertFalse(disagree.in_comments(sig, [sig, text]))
+        self.assertTrue(disagree.in_comments(sig, [sig, text], area=[0, 200, 300, 300]))
+        self.assertTrue(disagree.comment_writing(sig, [sig, text], area=[0, 200, 300, 300]))
+        self.assertFalse(disagree.in_comments(box("id_number", [20, 220, 60, 240]), [], area=[0, 200, 300, 300]))
+
+    def test_form_34a_names_its_comments_area_and_text_height(self):
+        root = os.path.join(os.path.dirname(__file__), "..", "..", "templates")
+        th, com = disagree.template_values(os.path.join(root, "form34a_2022", "template.yaml"))
+        self.assertEqual(th, 34.6)
+        self.assertEqual(len(com), 4)
+        self.assertEqual(disagree.template_values(os.path.join(root, "form34b_2022_block", "template.yaml"))[1], None)
+
+
+class PlantedLeakGateTest(unittest.TestCase):
+    """The gate for B and C (the owner's decision): gold targets, the
+    flagged rule and every planted leak found, at least 199 of them."""
+
+    def inputs(self, sig=0.95, ids=0.995, phone=0.995, ct=0.996, names=2, k1_pass=True):
+        f = lambda r: {"recall@0.3": r}
+        scores = {"synthetic": {"fields_teacher_on_its_published_pages": {"signature": f(0.94), "id_number": f(0.785), "phone_number": f(0.957)},
+                                "fields_student_on_the_same_pages": {"signature": f(sig), "id_number": f(ids), "phone_number": f(phone)},
+                                "page_class_and_turn": {"student": {"class_and_turn": {"accuracy": ct}}},
+                                "collateral": {"student_names_touched_published": names, "teacher_names_touched": 2,
+                                               "student_regions_touched_published": 0, "teacher_regions_touched": 0}}}
+        g = {"pass": k1_pass, "checks": {"pages_over_margin": {"pass": k1_pass}}}
+        summary = {"gates": {"B": g, "C": g}}
+        return scores, summary, {"identical": 500, "pages_in_both": 500, "different": 0}
+
+    def test_everything_met_and_every_planted_leak_found(self):
+        from rfpii_nn import promote
+        self.assertEqual(promote.PLANTED_NEEDED, 199)
+        scores, summary, rep = self.inputs()
+        review = {"real": {"leaks": 200, "found": 200, "found_by_stage_b": 199}}
+        r = promote.gate(scores, summary, rep, 250.0, review)
+        self.assertTrue(r["stages"]["C"]["pass"])
+        self.assertFalse(r["stages"]["B"]["pass"])  # stage B missed one
+        self.assertFalse(promote.gate(scores, summary, rep, 250.0, {"real": {"leaks": 150, "found": 150, "found_by_stage_b": 150}})["stages"]["C"]["pass"])
+
+    def test_each_part_can_fail_it(self):
+        from rfpii_nn import promote
+        review = {"real": {"leaks": 300, "found": 300, "found_by_stage_b": 300}}
+        for kw in ({"ids": 0.98}, {"ct": 0.99}, {"names": 3}, {"k1_pass": False}):
+            scores, summary, rep = self.inputs(**kw)
+            r = promote.gate(scores, summary, rep, 250.0, review)
+            self.assertFalse(r["stages"]["B"]["pass"] or r["stages"]["C"]["pass"], kw)
+        scores, summary, rep = self.inputs()
+        self.assertFalse(promote.gate(scores, summary, rep, 2500.0, review)["stages"]["C"]["pass"])
+        self.assertFalse(promote.gate(scores, summary, rep, 250.0, None)["stages"]["C"]["pass"])
+
+
 class GroupGateTest(unittest.TestCase):
     def summary(self):
         g = lambda pages, over, t, s, m, f1: {"pages": pages, "pages_over_margin": over, "teacher_fields": t, "student_fields": s,
