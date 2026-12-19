@@ -1,0 +1,14 @@
+{
+ "model": "M3",
+ "seed": 5,
+ "widths": [8, 16, 24, 32, 48],
+ "steps": 2000,
+ "batch": 8,
+ "crop": 384,
+ "lr": 0.003,
+ "real_share": 0.4,
+ "real_weight": 0.5,
+ "threads": 4,
+ "checkpoint_minutes": 10,
+ "notes": "M3 at milestone 5: the hand-written rule stem fixed in front; tiles of synthetic full-size pages (exact) and of real pages the teacher published (the pipeline's ink, approximate)"
+}
