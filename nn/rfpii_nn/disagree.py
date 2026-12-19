@@ -32,6 +32,12 @@ The rules that settle (each named in the report):
 - *stamp*: a student field box at least half inside a stamp the teacher
   protects: the stamp rule decides what is hidden there (bands across it),
   and the stamp's own print reads as writing (kind 1, settled);
+- *comments' writing* (milestone 4): a student signature box at least
+  half inside the student's comments box and at least half covered by its
+  `comment_text` boxes, the best scoring higher than the signature: the
+  comments' writing, which stays readable by policy (kind 1, settled). A
+  signature the student reads as a signature there stays flagged until the
+  owner decides what a signature in the comments box is;
 - *leak check*: the writing left visible in a student field box, read as
   the leak check reads it: the page's dark ink (`stamps::dark_ink`) less the
   template's print (its reference, placed by the page's alignment) and less
@@ -263,7 +269,32 @@ def teacher_boxes(labels, cls):
 
 def student_boxes(line, thresholds, classes):
     th = dict(zip(models.CLASSES, thresholds))
-    return [b for b in line["m2"] if b["class"] in classes and b["score"] >= th[b["class"]]]
+    return [b for b in line["m2"] if b["class"] in classes and b["score"] >= th.get(b["class"], 2.0)]
+
+
+def inside(b, o):
+    """Share of box `b` inside box `o`."""
+    ix = max(0.0, min(b[2], o[2]) - max(b[0], o[0]))
+    iy = max(0.0, min(b[3], o[3]) - max(b[1], o[1]))
+    return ix * iy / max(area(b), 1e-6)
+
+
+def comment_writing(sig, boxes):
+    """The comments rule (milestone 4; `nn::comment_writing` in Rust): a
+    signature box at least half inside one of the student's comments boxes,
+    and at least half covered by its `comment_text` boxes, the best of
+    which scores higher than the signature, is the comments' writing, which
+    stays readable (today's policy). A signature the student reads as a
+    signature more than as writing, in the comments box or not, is not
+    this, and stays a kind-1 flag until the owner decides."""
+    if sig["class"] != "signature":
+        return False
+    if not any(b["class"] == "comments" and inside(sig["box"], b["box"]) >= 0.5 for b in boxes):
+        return False
+    texts = [b for b in boxes if b["class"] == "comment_text" and inside(sig["box"], b["box"]) > 0]
+    covered = min(1.0, sum(inside(sig["box"], t["box"]) for t in texts))
+    best = max([t["score"] for t in texts], default=0.0)
+    return covered >= 0.5 and best > sig["score"]
 
 
 def match(tb, sb, same_class=True):
@@ -311,6 +342,7 @@ def compare_page(line, labels, page, thresholds):
     # fields
     tf = teacher_fields(labels)
     sf = student_boxes(line, thresholds, FIELDS)
+    sb_all = student_boxes(line, thresholds, ("signature", "comments", "comment_text"))
     ut, us = match(tf, sf)
     agree["fields_matched"] = len(ut)
     agree["teacher_fields"] = len(tf)
@@ -355,6 +387,9 @@ def compare_page(line, labels, page, thresholds):
         st = page.in_stamp(s["box"])
         if st >= 0.5:
             add(1, "on_stamp", True, "stamp", cls=s["class"], student_box=s["box"], score=s["score"], in_stamp=round(st, 3))
+            continue
+        if comment_writing(s, sb_all):
+            add(1, "comment_writing", True, "comments' writing", cls=s["class"], student_box=s["box"], score=s["score"])
             continue
         px, glyphs = page.writing(s["box"])
         a = area(s["box"])
@@ -513,8 +548,11 @@ def run(shadow, datasets, manifest_dirs, templates, run_dir, out_dir, trained=No
         ds_list, ag = compare_page(line, labels, page, thresholds)
         group = "trained" if line["id"] in trained else ("held_out_constituency" if line.get("split") in ("val", "test") else "not_trained")
         g = by_group.setdefault(group, {"pages": 0, "kinds": {}, "flagged": {}, "teacher_fields": 0, "student_fields": 0, "fields_matched": 0,
-                                        "teacher_blocks": 0, "teacher_blocks_in_student_fields": 0, "pages_all_blocks_covered": 0})
+                                        "teacher_blocks": 0, "teacher_blocks_in_student_fields": 0, "pages_all_blocks_covered": 0,
+                                        "pages_over_margin": 0, "pages_with_kind1_flagged": 0})
         g["pages"] += 1
+        g["pages_over_margin"] += ag["pages_over_margin"]
+        g["pages_with_kind1_flagged"] += 1 if any(d["kind"] == 1 and not d["settled"] for d in ds_list) else 0
         for k in ("teacher_fields", "student_fields", "fields_matched", "teacher_blocks", "teacher_blocks_in_student_fields"):
             g[k] += ag[k]
         g["pages_all_blocks_covered"] += 1 if ag["teacher_blocks"] == ag["teacher_blocks_in_student_fields"] else 0
@@ -625,6 +663,24 @@ def gate(summary, stage, previous=None):
     return {"stage": stage, "kinds_counted": counted, "checks": checks, "pass": all(c["pass"] for c in checks.values())}
 
 
+def group_summary(summary, groups):
+    """The counts a gate reads, over some of the report's page groups
+    (`trained`, `held_out_constituency`, `not_trained`): the gate on the
+    pages a round did not train on."""
+    out = {"kinds": {}, "fields": {"union_of_both_sides": 0, "student": 0}, "pages": {"published": 0}, "pages_over_margin": 0}
+    for name in groups:
+        g = (summary.get("by_group") or {}).get(name)
+        if not g:
+            continue
+        out["pages"]["published"] += g["pages"]
+        out["pages_over_margin"] += g.get("pages_over_margin", 0)
+        out["fields"]["union_of_both_sides"] += g["teacher_fields"] + g["student_fields"] - g["fields_matched"]
+        out["fields"]["student"] += g["student_fields"]
+        for k, v in g["flagged"].items():
+            out["kinds"].setdefault(k, {"flagged": 0})["flagged"] += v
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python3 -I nn/run.py rfpii_nn.disagree", description=__doc__.split("\n\n")[0])
     ap.add_argument("--shadow", required=True)
@@ -633,9 +689,14 @@ def main(argv=None):
     ap.add_argument("--templates", required=True)
     ap.add_argument("--models", required=True, help="the run whose M2 thresholds apply")
     ap.add_argument("--trained", help="a data list (m2_data_list.txt): its pages are marked as trained on")
+    ap.add_argument("--previous", help="the previous round's summary.json: the gates' not-worse-than-last-round check")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     cv2.setNumThreads(1)
+    previous = None
+    if a.previous:
+        with open(a.previous, encoding="utf-8") as f:
+            previous = json.load(f)
     trained = set()
     if a.trained:
         with open(a.trained, encoding="utf-8") as f:
@@ -644,7 +705,11 @@ def main(argv=None):
                 if len(parts) == 2:
                     trained.add(parts[1])
     s = run(a.shadow, a.dataset, a.manifests, a.templates, a.models, a.out, trained)
-    s["gates"] = {st: gate(s, st) for st in STAGES}
+    s["gates"] = {st: gate(s, st, previous) for st in STAGES}
+    untrained = [g for g in (s.get("by_group") or {}) if g != "trained"]
+    if a.trained and untrained:
+        gs = group_summary(s, untrained)
+        s["gates_untrained"] = {"groups": untrained, "pages": gs["pages"]["published"], "gates": {st: gate(gs, st) for st in STAGES}}
     fd = os.open(os.path.join(a.out, "summary.json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(s, f, indent=1, default=_plain)

@@ -28,7 +28,11 @@ PRINTINGS = ["form34a_2022", "form34b_2022_block", "form34b_2022_block_b", "form
 TURNS = [0, 90, 180, 270]
 KINDS = ["form", "blank", "not_form"]
 CLASSES = ["signature", "id_number", "phone_number", "name", "stamp", "results_region", "agents_table",
-           "declaration", "comments"]
+           "declaration", "comments", "comment_text"]
+# S_0 (round 0) has the first 9; "comment_text", the handwritten words of the
+# Form 34A comments box, was added in round 1 so that comment writing has a
+# class of its own and is not read as a signature (milestone 4).
+CLASSES_S0 = 9
 FIELDS = ["signature", "id_number", "phone_number"]
 STRIDE = 4
 
@@ -106,7 +110,7 @@ def build_m1(width=1.0, bottleneck=128):
     return M1()
 
 
-def build_m2(widths=(16, 32, 48, 96, 128), fpn=48, head=48, blocks=(0, 0, 1, 2, 2)):
+def build_m2(widths=(16, 32, 48, 96, 128), fpn=48, head=48, blocks=(0, 0, 1, 2, 2), classes=None):
     """Stages at strides 2 to 32 (a strided 3x3 convolution, then residual
     blocks of two 3x3 convolutions), a feature pyramid down to stride 4,
     and two heads there. At stride 4 every 3x3 convolution is depthwise
@@ -114,6 +118,7 @@ def build_m2(widths=(16, 32, 48, 96, 128), fpn=48, head=48, blocks=(0, 0, 1, 2, 
     torch = _torch()
     nn = torch.nn
     F = torch.nn.functional
+    n_classes = len(CLASSES) if classes is None else int(classes)
 
     def cbr(cin, cout, k=3, s=1):
         return nn.Sequential(nn.Conv2d(cin, cout, k, s, k // 2, bias=False), nn.BatchNorm2d(cout), nn.ReLU(inplace=True))
@@ -144,7 +149,7 @@ def build_m2(widths=(16, 32, 48, 96, 128), fpn=48, head=48, blocks=(0, 0, 1, 2, 
             self.lat = nn.ModuleList([nn.Conv2d(c, fpn, 1) for c in widths[1:]])  # s4..s32
             self.smooth = sep(fpn, fpn)
             self.hm_conv = sep(fpn, head)
-            self.hm_out = nn.Conv2d(head, len(CLASSES), 1)  # each class's final 1x1: a programmable part
+            self.hm_out = nn.Conv2d(head, n_classes, 1)  # each class's final 1x1: a programmable part
             self.box_conv = sep(fpn, head)
             self.box_out = nn.Conv2d(head, 4, 1)
             nn.init.constant_(self.hm_out.bias, -4.6)  # p = 0.01 at the start
@@ -169,8 +174,9 @@ def build_m2(widths=(16, 32, 48, 96, 128), fpn=48, head=48, blocks=(0, 0, 1, 2, 
 
 
 def m2_from_recipe(recipe):
-    """M2 as a recipe sizes it (the defaults of `build_m2` where it doesn't)."""
-    kw = {}
+    """M2 as a recipe sizes it (the defaults of `build_m2` where it doesn't).
+    A recipe without `classes` is round 0's, with S_0's 9 classes."""
+    kw = {"classes": int(recipe.get("classes", CLASSES_S0))}
     for k in ("widths", "blocks"):
         if k in recipe:
             kw[k] = tuple(recipe[k])
@@ -271,7 +277,7 @@ def m1_answer(printing, turn, kind):
 
 # --- training targets for M2 (TTFNet) --------------------------------------------------------------
 
-def m2_targets(boxes, h, w, alpha=0.54, beta=0.54):
+def m2_targets(boxes, h, w, alpha=0.54, beta=0.54, classes=None):
     """Targets at a quarter of an input of h x w px. `boxes`: list of
     (class index, x0, y0, x1, y1, ignore) in input px. Returns heatmap
     (C, h/4, w/4), ignore mask (C, h/4, w/4), box targets (4, ...) as
@@ -284,7 +290,7 @@ def m2_targets(boxes, h, w, alpha=0.54, beta=0.54):
     so a small box's targets win where they overlap. An `ignore` box marks
     its class's heatmap as unknown over its area instead."""
     oh, ow = h // STRIDE, w // STRIDE
-    C = len(CLASSES)
+    C = len(CLASSES) if classes is None else int(classes)
     hm = np.zeros((C, oh, ow), np.float32)
     ign = np.zeros((C, oh, ow), np.float32)
     reg = np.zeros((4, oh, ow), np.float32)
@@ -294,6 +300,8 @@ def m2_targets(boxes, h, w, alpha=0.54, beta=0.54):
     order = sorted(range(len(boxes)), key=lambda i: -(boxes[i][3] - boxes[i][1]) * (boxes[i][4] - boxes[i][2]))
     for i in order:
         c, x0, y0, x1, y1, ignore = boxes[i]
+        if c >= C:
+            continue
         bw, bh = max(x1 - x0, 1.0), max(y1 - y0, 1.0)
         gx0, gx1 = int(max(0, math.floor(x0 / STRIDE))), int(min(ow, math.ceil(x1 / STRIDE)))
         gy0, gy1 = int(max(0, math.floor(y0 / STRIDE))), int(min(oh, math.ceil(y1 / STRIDE)))
