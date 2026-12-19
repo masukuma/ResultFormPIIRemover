@@ -1,0 +1,19 @@
+{
+ "model": "R1",
+ "about": "Round 2: R1 again on the same crops as round 1, longer (14 epochs against 8), its round-1 version having found 9 in 10 planted leaks on the test pages at the floor of its check threshold",
+ "seed": 30323,
+ "threads": 4,
+ "widths": [
+  24,
+  32,
+  48,
+  64,
+  96,
+  128
+ ],
+ "fc": 128,
+ "batch": 128,
+ "epochs": 14,
+ "lr": 0.003,
+ "weight_decay": 0.01
+}
