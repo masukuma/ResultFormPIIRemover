@@ -1,13 +1,20 @@
-"""Stage D's gate (NEURAL.md §7; the owner's decision of 19 December 2026:
-degraded-copy tests in place of a person's check), scored from `rfpii
-redact --nn-stage-d` runs. Prints and writes JSON counts only (no page,
-station or id); `promote --stage-d` reads the three outputs.
+"""Stage D's and stage E's gates (NEURAL.md §7; the owner's decision of 19
+December 2026: degraded-copy tests in place of a person's check), scored
+from `rfpii redact --nn-stage-d` or `--nn-stage-e` runs (the stage is read
+from each page's manifest). Prints and writes JSON counts only (no page,
+station or id); `promote --stage-d` and `--stage-e` read the three outputs.
 
-    python3 -I nn/run.py rfpii_nn.stage_d degraded OUT.json DS:RUN [DS:RUN ...]
+    python3 -I nn/run.py rfpii_nn.stage_d [--pages-needed N] [--stamp-rule R] degraded OUT.json DS:RUN [DS:RUN ...]
         degraded copies of held-out published pages (`rfpii dataset
         degrade`), read as held pages: every block the teacher blacked
         (moved with the page) black on what stage D publishes, no page
         missed, no results region touched, on >= 600 published pages
+        (stage D) or >= 5,000 (stage E: `--pages-needed 5000`); the stamps
+        the stage leaves unplaced on what it publishes, counted by the
+        stamp rule (`--stamp-rule real_misses|all`, the owner's decision
+        of 19 December 2026: a stamp neither M2 nor the stage's stamp
+        finder places); at stage E, the networks alone (before the
+        templates' blocks are added) and the flagged misses by kind
     python3 -I nn/run.py rfpii_nn.stage_d synthetic OUT.json DS:RUN [DS:RUN ...]
         synthetic held-like pages (`dataset synth --profile held`): field
         recall (no field's writing left showing, as the review's planted
@@ -17,6 +24,10 @@ station or id); `promote --stage-d` reads the three outputs.
         undone or cut back where writing then shows; KIND degraded or
         synthetic), each looked for by the local reviewer (M1, M2, R1 of
         MODELS): all found, >= 199
+    python3 -I nn/run.py rfpii_nn.stage_d [--pages-needed N] [--stamp-rule R] merge OUT.json WHAT PART.json [...]
+        the outputs of one test (WHAT: degraded, synthetic or plant) over
+        several runs as one, e.g. stage E's batches, each scored before its
+        pages and outputs are deleted: counts added, shares and gate again
 """
 import hashlib
 import json
@@ -30,22 +41,46 @@ import numpy as np
 from . import disagree, pre, review
 
 FIELDS = ("signature", "id_number", "phone_number")
-KINDS = [
-    ("stage D: the page is not the size", "size_mismatch"),
-    ("stage D: M1 reads the page as", "m1_not_a_form"),
-    ("stage D: M1 names no printing", "no_template_for_printing"),
-    ("stage D: M2 places no results region", "no_results_region"),
-    ("stage D: M2 places no field", "no_fields"),
-    ("stage D: a mask would touch a protected results region", "would_touch_results_region"),
-    ("stage D: leak check", "leak_check"),
+KINDS = [  # a held page's reason, at stage D or E ("stage D: ..." or "stage E: ...")
+    ("the page is not the size", "size_mismatch"),
+    ("M1 reads the page as", "m1_not_a_form"),
+    ("M1 names no printing", "no_template_for_printing"),
+    ("M2 places no results region", "no_results_region"),
+    ("M2 places no field", "no_fields"),
+    ("a mask would touch a protected results region", "would_touch_results_region"),
+    (": leak check", "leak_check"),
+    ("networks don't (flagged misses", "templates_blocks_missed_held"),
+    ("would be left visible", "templates_blocks_left_visible"),
     ("still finds PII after", "review_unresolved"),
     ("self-check failed", "self_check"),
-    ("read by stage D, which is always reviewed", "no_review"),
+    ("which is always reviewed", "no_review"),
     ("(expected exactly", "document_structure"),
 ]
 LOOKS = ("photo", "turn", "fold", "blur", "faint")
 PAGES_NEEDED = 600  # degraded copies stage D publishes, from constituencies no round trained on
+PAGES_NEEDED_E = 5000  # stage E's (NEURAL.md §7: at least 5,000 held-out real pages)
 PLANTED_NEEDED = 199  # as stages B and C (`promote.PLANTED_NEEDED`)
+STAMP_SHARE = disagree.GATE_SHARE  # §6.3: kind 3 (stamps the stage misses) under 0.5% of pages
+
+
+def stage_of(mp):
+    """The stage that read a published page, its networks' read and (at
+    E) the templates' check: ("D" | "E" | None, read, check)."""
+    for st, key in (("E", "nn_stage_e"), ("D", "nn_stage_d")):
+        r = mp.get(key)
+        if r:
+            return st, r.get("read") or {}, r.get("check") or {}
+    return None, {}, {}
+
+
+def stamps_placed(mp, read, box):
+    """Does the stage place a teacher stamp (`box`) on the page it publishes
+    (IoU 0.3, as `disagree.match`)? (by M2, by M2 or the stage's stamp
+    finder: every stamp the manifest protects)."""
+    sq = lambda c: [c[0] - c[2], c[1] - c[2], c[0] + c[2], c[1] + c[2]]
+    by_m2 = any(iou(b, box) >= disagree.MATCH for b in read.get("stamps") or [])
+    circles = [p["circle"] for p in mp.get("protected") or [] if p.get("circle")]
+    return by_m2, by_m2 or any(iou(sq(c), box) >= disagree.MATCH for c in circles)
 
 
 def kinds_of(reason):
@@ -130,14 +165,21 @@ def looks_of(e):
 
 # --- degraded copies ------------------------------------------------------------------------------
 
-def degraded(out_path, pairs):
-    res = {"pages": 0, "published": 0, "held": 0, "held_by": {}, "not_run": 0,
+def degraded(out_path, pairs, pages_needed=PAGES_NEEDED, stamp_rule=disagree.STAMP_RULE):
+    if stamp_rule not in disagree.STAMP_RULES:
+        raise ValueError("stamp rule %r" % stamp_rule)
+    res = {"pages": 0, "published": 0, "held": 0, "held_by": {}, "not_run": 0, "stages": {},
            "teacher_blocks": 0, "covered": 0, "uncovered": 0, "uncovered_next_to_stage_d_black": 0, "uncovered_away": 0,
            "uncovered_in_stage_d_stamps": 0, "pages_all_covered": 0, "pages_missed": 0, "pages_without_teacher_blocks": 0,
            "teacher_fields": 0, "fields_covered": 0, "fields_partly_covered": 0, "fields_missed_whole": 0, "fields_missed_by_class": {},
            "stage_d_blocks": 0, "stage_d_blocks_outside_teacher": 0,
            "results_region_pages_touched": 0, "results_region_blocks_touched": 0, "teacher_results_region_blocks_touched": 0,
-           "by_look": {k: {"pages": 0, "published": 0, "missed": 0} for k in LOOKS}}
+           "by_look": {k: {"pages": 0, "published": 0, "missed": 0} for k in LOOKS},
+           "stamps": {"teacher_stamps": 0, "placed_by_m2": 0, "placed_by_the_stage": 0, "missed_by_m2": 0, "real_misses": 0,
+                      "pages_missed_by_m2": 0, "pages_with_real_misses": 0},
+           "stage_e": {"pages_templates_read": 0, "pages_networks_alone": 0, "networks_teacher_blocks": 0, "networks_covered": 0,
+                       "networks_pages_missed": 0, "pages_with_flagged_misses": 0, "kind2": {"regions": 0, "blocks": 0},
+                       "kind4": {"regions": 0, "blocks": 0}, "numbers_hidden_as_the_templates_hid": 0}}
     for pair in pairs:
         ds, run = pair.split(":")
         got = results(run)
@@ -158,6 +200,8 @@ def degraded(out_path, pairs):
             for k in looks:
                 res["by_look"][k]["published"] += 1
             mp = m["pages"][0]
+            stage, read, check = stage_of(mp)
+            res["stages"][str(stage)] = res["stages"].get(str(stage), 0) + 1
             sb = disagree.unpack(mp["blocks"])
             rows, cols = sb.shape
             mask = cv2.imread(os.path.join(ds, e["mask"]), cv2.IMREAD_UNCHANGED)
@@ -166,6 +210,34 @@ def degraded(out_path, pairs):
             tany = share(t, rows, cols) > 0
             with open(os.path.join(ds, e["labels"]), encoding="utf-8") as f:
                 lab = json.load(f)
+            # the stamps the stage places on the page it publishes
+            ts = [b["box"] for b in lab.get("boxes", []) if b.get("class") == "stamp"]
+            pm, pr = 0, 0
+            for b in ts:
+                by_m2, by_stage = stamps_placed(mp, read, b)
+                res["stamps"]["teacher_stamps"] += 1
+                res["stamps"]["placed_by_m2"] += 1 if by_m2 else 0
+                res["stamps"]["placed_by_the_stage"] += 1 if by_stage else 0
+                pm += 0 if by_m2 else 1
+                pr += 0 if by_stage else 1
+            res["stamps"]["missed_by_m2"] += pm
+            res["stamps"]["real_misses"] += pr
+            res["stamps"]["pages_missed_by_m2"] += 1 if pm else 0
+            res["stamps"]["pages_with_real_misses"] += 1 if pr else 0
+            if stage == "E":
+                se = res["stage_e"]
+                tread = (check.get("templates") or {}).get("ok") is True
+                se["pages_templates_read" if tread else "pages_networks_alone"] += 1
+                own = disagree.unpack(check["networks_grid"]) if check.get("networks_grid") else (None if tread else sb)
+                if own is not None and own.shape == tb.shape:
+                    se["networks_teacher_blocks"] += int(tb.sum())
+                    se["networks_covered"] += int((tb & own).sum())
+                    se["networks_pages_missed"] += 1 if (tb & ~own).any() else 0
+                se["pages_with_flagged_misses"] += 1 if check.get("missed_blocks") else 0
+                for k in ("kind2", "kind4"):
+                    for q in ("regions", "blocks"):
+                        se[k][q] += int((check.get(k) or {}).get(q, 0))
+                se["numbers_hidden_as_the_templates_hid"] += int(check.get("numbers_hidden_as_the_templates_hid") or 0)
             unc = tb & ~sb
             near = dilate(sb)
             stamps = [p["circle"] for p in mp.get("protected") or [] if p.get("circle")]
@@ -208,11 +280,30 @@ def degraded(out_path, pairs):
                 res["results_region_blocks_touched"] += touched
                 res["results_region_pages_touched"] += 1 if touched else 0
                 res["teacher_results_region_blocks_touched"] += int((tb & rb).sum())
+    return degraded_finish(res, pages_needed, stamp_rule)
+
+
+def degraded_finish(res, pages_needed, stamp_rule):
+    """The shares and the gate of a degraded-copy count (one run's, or the
+    sum of several: `merge`)."""
     res["block_recall"] = round(res["covered"] / res["teacher_blocks"], 6) if res["teacher_blocks"] else None
     res["field_recall"] = round(res["fields_covered"] / res["teacher_fields"], 6) if res["teacher_fields"] else None
-    res["gate"] = {"pages_needed": PAGES_NEEDED, "published": res["published"], "block_recall_1": res["teacher_blocks"] > 0 and res["covered"] == res["teacher_blocks"],
-                   "no_page_missed": res["pages_missed"] == 0, "no_results_region_touched": res["results_region_pages_touched"] == 0}
-    res["gate"]["passes"] = bool(res["published"] >= PAGES_NEEDED and res["gate"]["block_recall_1"] and res["gate"]["no_page_missed"] and res["gate"]["no_results_region_touched"])
+    se = res.get("stage_e")
+    if se is not None:
+        se["networks_block_recall"] = round(se["networks_covered"] / se["networks_teacher_blocks"], 6) if se["networks_teacher_blocks"] else None
+        if not res["stages"].get("E"):
+            del res["stage_e"]
+    st = res["stamps"]
+    counted = st["pages_with_real_misses"] if stamp_rule == "real_misses" else st["pages_missed_by_m2"]
+    pub = res["published"] or 1
+    st["rule"] = stamp_rule
+    st["pages_counted"] = counted
+    st["share_of_pages"] = round(counted / pub, 5)
+    res["gate"] = {"pages_needed": pages_needed, "published": res["published"], "block_recall_1": res["teacher_blocks"] > 0 and res["covered"] == res["teacher_blocks"],
+                   "no_page_missed": res["pages_missed"] == 0, "no_results_region_touched": res["results_region_pages_touched"] == 0,
+                   "stamps_missed_under_limit": counted / pub < STAMP_SHARE, "stamp_rule": stamp_rule}
+    res["gate"]["passes"] = bool(res["published"] >= pages_needed and res["gate"]["block_recall_1"] and res["gate"]["no_page_missed"]
+                                 and res["gate"]["no_results_region_touched"] and res["gate"]["stamps_missed_under_limit"])
     return res
 
 
@@ -245,7 +336,7 @@ def synthetic(out_path, pairs):
             g = np.kron(sb, np.ones((8, 8), bool))[: pen.shape[0], : pen.shape[1]]
             circles = [p["circle"] for p in m["pages"][0].get("protected") or [] if p.get("circle")]
             on_stamps = raster(pen.shape, circles=circles) > 0 if circles else np.zeros_like(pen)
-            placed = [f for f in (((m["pages"][0].get("nn_stage_d") or {}).get("read") or {}).get("fields") or [])]
+            placed = [f for f in (stage_of(m["pages"][0])[1].get("fields") or [])]
             for b in lab.get("boxes", []):
                 if b.get("class") not in FIELDS:
                     continue
@@ -273,6 +364,10 @@ def synthetic(out_path, pairs):
                 touched = int((sb & rb).sum())
                 res["results_region_blocks_touched"] += touched
                 res["results_region_pages_touched"] += 1 if touched else 0
+    return synthetic_finish(res)
+
+
+def synthetic_finish(res):
     res["field_recall"] = round(res["fields_recalled"] / res["fields"], 6) if res["fields"] else None
     res["field_recall_stamps_kept"] = (round((res["fields_recalled"] + res["fields_showing_only_on_kept_stamps"]) / res["fields"], 6)
                                        if res["fields"] else None)
@@ -305,7 +400,7 @@ def plant(out_path, models, triples):
             if o is None or o[0] != "published":
                 continue
             mp = o[1]["pages"][0]
-            rec = (mp.get("nn_stage_d") or {}).get("read")
+            rec = stage_of(mp)[1]
             if not rec:
                 continue
             res["pages"] += 1
@@ -349,20 +444,76 @@ def plant(out_path, models, triples):
                 tally("by_class", b["class"], hit)
                 tally("by_how", how, hit)
     res["seconds"] = round(time.time() - t0, 1)
+    return plant_finish(res)
+
+
+def plant_finish(res):
     res["recall"] = round(res["found"] / res["leaks"], 4) if res["leaks"] else None
     res["gate"] = {"leaks_needed": PLANTED_NEEDED, "all_found": res["leaks"] > 0 and res["found"] == res["leaks"]}
     res["gate"]["passes"] = bool(res["gate"]["all_found"] and res["leaks"] >= PLANTED_NEEDED)
     return res
 
 
-def main():
-    what, out = sys.argv[1], sys.argv[2]
+# --- several runs' counts as one --------------------------------------------------------------------
+
+DERIVED = {"block_recall", "field_recall", "networks_block_recall", "rule", "pages_counted", "share_of_pages", "gate", "recall",
+           "field_recall_stamps_kept", "detection_recall", "pen_px_share_covered"}
+
+
+def add(a, b):
+    """`b`'s counts added into `a` (nested; the shares and the gate left
+    out, to be worked out again)."""
+    for k, v in b.items():
+        if k in DERIVED:
+            continue
+        if isinstance(v, dict):
+            add(a.setdefault(k, {}), v)
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            a[k] = round(a.get(k, 0) + v, 1) if isinstance(v, float) else a.get(k, 0) + v
+    return a
+
+
+def merge(what, parts, pages_needed=PAGES_NEEDED, stamp_rule=disagree.STAMP_RULE):
+    """The counts of several outputs of one test (`degraded`, `synthetic`
+    or `plant`, e.g. a stage's batches, each scored and its pages then
+    deleted) as one, its shares and gate worked out again (a degraded
+    part keeps both stamp counts, so the merge may apply either rule)."""
+    res = {}
+    for p in parts:
+        with open(p, encoding="utf-8") as f:
+            part = json.load(f)
+        add(res, part)
+    res["parts"] = len(parts)
     if what == "degraded":
-        res = degraded(out, sys.argv[3:])
+        res.setdefault("stages", {})
+        return degraded_finish(res, pages_needed, stamp_rule)
+    if what == "synthetic":
+        return synthetic_finish(res)
+    if what == "plant":
+        return plant_finish(res)
+    raise ValueError(what)
+
+
+def main():
+    args = sys.argv[1:]
+    opts = {}
+    while args and args[0].startswith("--"):
+        if len(args) < 2:
+            sys.exit(__doc__)
+        opts[args[0][2:]] = args[1]
+        args = args[2:]
+    if len(args) < 2 or set(opts) - {"pages-needed", "stamp-rule"}:
+        sys.exit(__doc__)
+    what, out = args[0], args[1]
+    sys.argv = [sys.argv[0]] + args
+    if what == "degraded":
+        res = degraded(out, sys.argv[3:], int(opts.get("pages-needed", PAGES_NEEDED)), opts.get("stamp-rule", disagree.STAMP_RULE))
     elif what == "synthetic":
         res = synthetic(out, sys.argv[3:])
     elif what == "plant":
         res = plant(out, sys.argv[3], sys.argv[4:])
+    elif what == "merge":
+        res = merge(sys.argv[3], sys.argv[4:], int(opts.get("pages-needed", PAGES_NEEDED)), opts.get("stamp-rule", disagree.STAMP_RULE))
     else:
         sys.exit(__doc__)
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

@@ -4,7 +4,15 @@ read, by kind, ranked by risk (kind 1 first), each settled by a rule where
 a rule can settle it and flagged otherwise.
 
     python3 -I nn/run.py rfpii_nn.disagree --shadow SHADOW.jsonl --dataset TEACHER [--dataset T2] \
-        --manifests RUN/public [--manifests RUN2/public] --templates templates --models RUN --out REPORT_DIR
+        --manifests RUN/public [--manifests RUN2/public] --templates templates --models RUN --out REPORT_DIR \
+        [--stage-stamps teacher-a=STAMPS.jsonl ...] [--stamp-rule real_misses|all]
+    python3 -I nn/run.py rfpii_nn.disagree --rescore REPORT_DIR --stage-stamps ... --out OUT_DIR
+        the gates of an existing report again, under a stamp rule
+
+A stamp M2 misses counts against stages D and E only where the stage's own
+stamp finder misses it too (the owner's decision of 19 December 2026,
+`stamp_rule`): `rfpii dataset stamps` runs the finder on each page as the
+stages run it, and `--stamp-rule all` counts every one (milestone 5).
 
 Kinds (§6.3), on pages the teacher published:
 
@@ -667,7 +675,7 @@ def rules_signature(sub, h):
     return bool(stroke >= 1.4 * h and letters < 8), round(stroke / h, 2), letters
 
 
-def run(shadow, datasets, manifest_dirs, templates, run_dir, out_dir, trained=None):
+def run(shadow, datasets, manifest_dirs, templates, run_dir, out_dir, trained=None, held_out_counties=()):
     os.makedirs(out_dir, mode=0o700, exist_ok=True)
     os.chmod(out_dir, 0o700)
     run_meta = json.load(open(os.path.join(run_dir, "run.json"), encoding="utf-8"))
@@ -712,7 +720,10 @@ def run(shadow, datasets, manifest_dirs, templates, run_dir, out_dir, trained=No
         tot["published"] += 1
         page = Page(mp, labels, ds.image_path(e), ds.mask_path(e), refs)
         ds_list, ag = compare_page(line, labels, page, thresholds)
-        group = "trained" if line["id"] in trained else ("held_out_constituency" if line.get("split") in ("val", "test") else "not_trained")
+        if any((line.get("split_key") or "").startswith("county:%s/" % c) for c in held_out_counties):
+            group = "held_out_county"  # a county the round kept out of training (§5's shortcut test)
+        else:
+            group = "trained" if line["id"] in trained else ("held_out_constituency" if line.get("split") in ("val", "test") else "not_trained")
         g = by_group.setdefault(group, {"pages": 0, "kinds": {}, "flagged": {}, "teacher_fields": 0, "student_fields": 0, "fields_matched": 0,
                                         "teacher_blocks": 0, "teacher_blocks_in_student_fields": 0, "pages_all_blocks_covered": 0,
                                         "pages_over_margin": 0, "pages_over_margin_all": 0, "pages_with_kind1_flagged": 0})
@@ -787,9 +798,91 @@ def summarise(report, tot, agg, held_fields, pages_k1, by_group, thresholds):
 
 
 STAGES = ("B", "C", "D", "E")
+# How a teacher stamp M2 misses counts against stages D and E (kind 3).
+# The owner's decision of 19 December 2026: only a real miss, a stamp the
+# stage itself would leave unplaced on the page it publishes: neither M2 nor
+# the pipeline's stamp finder, which stages D and E run on every page they
+# read, places it. "all" counts every stamp M2 misses (milestone 5's rule).
+STAMP_RULES = ("real_misses", "all")
+STAMP_RULE = "real_misses"
 
 
-def gate(summary, stage, previous=None):
+def load_stage_stamps(specs):
+    """`rfpii dataset stamps` outputs, as NAME=FILE (NAME a dataset's folder
+    name, as the shadow names it): {"NAME:id": [[cx, cy, r], ...]}."""
+    out = {}
+    for spec in specs or ():
+        name, path = spec.split("=", 1)
+        with open(path, encoding="utf-8") as f:
+            for l in f:
+                if l.strip():
+                    d = json.loads(l)
+                    out["%s:%s" % (name, d["id"])] = d["stamps"]
+    return out
+
+
+def ring_places(rings, box):
+    """Does a stamp the stage's stamp finder found place the teacher's stamp
+    (`box`): the ring's square matches it at IoU MATCH, as an M2 box must."""
+    return any(iou([cx - r, cy - r, cx + r, cy + r], box) >= MATCH for cx, cy, r in rings)
+
+
+def stamp_rule(report, stage_stamps):
+    """The owner's stamp rule on a report: of the flagged stamps M2 misses
+    (kind 3, `stamp_missed`), those the stage's own stamp finder places on
+    the same page (`rfpii dataset stamps`: rings, as stages D and E run the
+    finder before any mask) are not real misses. Stamps the finder finds
+    only round masks (`near`) depend on the stage's masks and are not
+    credited here, so the count of real misses is an upper bound. Counts
+    by group (as `by_group`) and by how the teacher found the stamp."""
+    out = {"pages_measured": len(stage_stamps), "stamp_missed_flagged": 0, "placed_by_stage_finder": 0, "real_misses": 0, "not_measured": 0,
+           "pages_with_real_misses": 0, "by_found_by": {}, "by_group": {}}
+    pages = set()
+    for d in report:
+        if d.get("type") != "stamp_missed" or d.get("settled"):
+            continue
+        out["stamp_missed_flagged"] += 1
+        g = out["by_group"].setdefault(d.get("group") or "all", {"stamp_missed_flagged": 0, "placed_by_stage_finder": 0})
+        g["stamp_missed_flagged"] += 1
+        fb = out["by_found_by"].setdefault(str(d.get("found_by")), {"flagged": 0, "placed_by_stage_finder": 0})
+        fb["flagged"] += 1
+        rings = stage_stamps.get(d["page"])
+        if rings is None:
+            out["not_measured"] += 1
+            out["real_misses"] += 1
+            pages.add(d["page"])
+            continue
+        if ring_places(rings, d["teacher_box"]):
+            out["placed_by_stage_finder"] += 1
+            g["placed_by_stage_finder"] += 1
+            fb["placed_by_stage_finder"] += 1
+        else:
+            out["real_misses"] += 1
+            pages.add(d["page"])
+    out["pages_with_real_misses"] = len(pages)
+    return out
+
+
+def kind3_check(summary, stamps=STAMP_RULE):
+    """§6.3's kind-3 check for stages D and E: flagged kind-3 disagreements
+    under 0.5% of published pages, a stamp M2 misses counted as `stamps`
+    says (`STAMP_RULES`)."""
+    if stamps not in STAMP_RULES:
+        raise ValueError("stamp rule %r" % stamps)
+    pages = summary["pages"]["published"] or 1
+    n = ((summary["kinds"].get("3") or {}).get("flagged", 0))
+    sr = summary.get("stamp_rule")
+    if stamps == "real_misses" and sr:
+        n -= sr["placed_by_stage_finder"]
+        rule = stamps
+    elif stamps == "real_misses":
+        rule = "all (the stage's stamp finder was not measured on these pages: disagree --stage-stamps)"
+    else:
+        rule = stamps
+    return {"value": round(n / pages, 5), "limit": GATE_SHARE, "flagged": n, "stamp_rule": rule, "pass": n / pages < GATE_SHARE}
+
+
+def gate(summary, stage, previous=None, stamps=STAMP_RULE):
     """How the flagged disagreements of a round count against a stage's
     gate (NEURAL.md §6.3, §7: milestone 3's rule). A flagged disagreement
     is one no rule settled, and no person or cloud model will, so each is
@@ -807,7 +900,9 @@ def gate(summary, stage, previous=None):
       stamp rule is never masked (the protected-region gate drops it) and
       is reported as collateral;
     - kind 3, from stage D (M1 classifies held pages): a wrong page class,
-      turn, stamp or region, under 0.5% of pages;
+      turn, stamp or region, under 0.5% of pages; a stamp M2 misses counts
+      only where the stage's own stamp finder misses it too (`stamps`,
+      the owner's decision of 19 December 2026: `stamp_rule`);
     - kinds 2 and 4, at stage E (a miss is a leak): misses; the same-results
       test (teacher-mask recall 1.0) allows none flagged;
     - at every stage, the share of fields with a flagged disagreement of a
@@ -823,13 +918,12 @@ def gate(summary, stage, previous=None):
     flagged = lambda n: (k.get(str(n)) or {}).get("flagged", 0)
     fields = summary["fields"]["union_of_both_sides"] or 1
     student = summary["fields"]["student"] or 1
-    pages = summary["pages"]["published"] or 1
     counted = [1] + ([3] if stage in ("D", "E") else []) + ([2, 4] if stage == "E" else [])
     checks = {}
     checks["kind1_false_finds"] = {"value": round(flagged(1) / student, 5), "limit": GATE_SHARE, "pass": flagged(1) / student < GATE_SHARE}
     checks["pages_over_margin"] = {"value": summary.get("pages_over_margin", 0), "limit": 0, "pass": summary.get("pages_over_margin", 0) == 0}
     if 3 in counted:
-        checks["kind3_flagged_share_of_pages"] = {"value": round(flagged(3) / pages, 5), "limit": GATE_SHARE, "pass": flagged(3) / pages < GATE_SHARE}
+        checks["kind3_flagged_share_of_pages"] = kind3_check(summary, stamps)
     if stage == "E":
         checks["misses_flagged"] = {"value": flagged(2) + flagged(4), "limit": 0, "pass": flagged(2) + flagged(4) == 0}
     share = sum(flagged(n) for n in counted if n in (1, 2, 4)) / fields
@@ -845,6 +939,9 @@ def group_summary(summary, groups):
     (`trained`, `held_out_constituency`, `not_trained`): the gate on the
     pages a round did not train on."""
     out = {"kinds": {}, "fields": {"union_of_both_sides": 0, "student": 0}, "pages": {"published": 0}, "pages_over_margin": 0}
+    sr = summary.get("stamp_rule")
+    if sr:
+        out["stamp_rule"] = {"placed_by_stage_finder": sum((sr["by_group"].get(n) or {}).get("placed_by_stage_finder", 0) for n in groups)}
     for name in groups:
         g = (summary.get("by_group") or {}).get(name)
         if not g:
@@ -860,13 +957,20 @@ def group_summary(summary, groups):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python3 -I nn/run.py rfpii_nn.disagree", description=__doc__.split("\n\n")[0])
-    ap.add_argument("--shadow", required=True)
-    ap.add_argument("--dataset", action="append", required=True)
-    ap.add_argument("--manifests", action="append", required=True)
-    ap.add_argument("--templates", required=True)
-    ap.add_argument("--models", required=True, help="the run whose M2 thresholds apply")
+    ap.add_argument("--shadow")
+    ap.add_argument("--dataset", action="append")
+    ap.add_argument("--manifests", action="append")
+    ap.add_argument("--templates")
+    ap.add_argument("--models", help="the run whose M2 thresholds apply")
     ap.add_argument("--trained", help="a data list (m2_data_list.txt): its pages are marked as trained on")
     ap.add_argument("--previous", help="the previous round's summary.json: the gates' not-worse-than-last-round check")
+    ap.add_argument("--held-out-county", action="append", default=[], metavar="CODE",
+                    help="a county the round kept out of training: its pages are the group held_out_county")
+    ap.add_argument("--stage-stamps", action="append", metavar="NAME=FILE",
+                    help="`rfpii dataset stamps` of a dataset (NAME its folder's name): the stage's stamp finder, for the stamp rule")
+    ap.add_argument("--stamp-rule", choices=STAMP_RULES, default=STAMP_RULE,
+                    help="how a stamp M2 misses counts against D and E (default the owner's: real misses only)")
+    ap.add_argument("--rescore", metavar="REPORT_DIR", help="gate an existing report again (its disagreements.jsonl and summary.json) in place of running one")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     cv2.setNumThreads(1)
@@ -874,24 +978,47 @@ def main(argv=None):
     if a.previous:
         with open(a.previous, encoding="utf-8") as f:
             previous = json.load(f)
-    trained = set()
-    if a.trained:
-        with open(a.trained, encoding="utf-8") as f:
+    if a.rescore:
+        with open(os.path.join(a.rescore, "summary.json"), encoding="utf-8") as f:
+            s = json.load(f)
+        report = []
+        with open(os.path.join(a.rescore, "disagreements.jsonl"), encoding="utf-8") as f:
             for l in f:
-                parts = l.split()
-                if len(parts) == 2:
-                    trained.add(parts[1])
-    s = run(a.shadow, a.dataset, a.manifests, a.templates, a.models, a.out, trained)
-    s["gates"] = {st: gate(s, st, previous) for st in STAGES}
+                if l.strip():
+                    report.append(json.loads(l))
+        os.makedirs(a.out, mode=0o700, exist_ok=True)
+    else:
+        if not (a.shadow and a.dataset and a.manifests and a.templates and a.models):
+            ap.error("--shadow, --dataset, --manifests, --templates and --models are needed (or --rescore)")
+        trained = set()
+        if a.trained:
+            with open(a.trained, encoding="utf-8") as f:
+                for l in f:
+                    parts = l.split()
+                    if len(parts) == 2:
+                        trained.add(parts[1])
+        s, report = run(a.shadow, a.dataset, a.manifests, a.templates, a.models, a.out, trained, a.held_out_county), None
+    if a.stage_stamps:
+        if report is None:
+            report = []
+            with open(os.path.join(a.out, "disagreements.jsonl"), encoding="utf-8") as f:
+                for l in f:
+                    if l.strip():
+                        report.append(json.loads(l))
+        s["stamp_rule"] = stamp_rule(report, load_stage_stamps(a.stage_stamps))
+    s["stamp_rule_applied"] = a.stamp_rule
+    s["gates"] = {st: gate(s, st, previous, a.stamp_rule) for st in STAGES}
     untrained = [g for g in (s.get("by_group") or {}) if g != "trained"]
-    if a.trained and untrained:
+    if untrained and (a.trained or (a.rescore and "gates_untrained" in s)):
         gs = group_summary(s, untrained)
-        s["gates_untrained"] = {"groups": untrained, "pages": gs["pages"]["published"], "gates": {st: gate(gs, st) for st in STAGES}}
+        s["gates_untrained"] = {"groups": untrained, "pages": gs["pages"]["published"], "gates": {st: gate(gs, st, None, a.stamp_rule) for st in STAGES}}
     fd = os.open(os.path.join(a.out, "summary.json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(s, f, indent=1, default=_plain)
-    print(json.dumps({"pages": s["pages"], "kinds": {k: {"all": v["all"], "flagged": v["flagged"]} for k, v in s["kinds"].items()},
-                      "fields": s["fields"], "kind1_pages": s["kind1_pages"]}))
+    print(json.dumps({"pages": s["pages"], "kinds": {k: {"all": v.get("all"), "flagged": v["flagged"]} for k, v in s["kinds"].items()},
+                      "fields": s["fields"], "kind1_pages": s.get("kind1_pages"), "stamp_rule": s.get("stamp_rule_applied"),
+                      "stage_finder_places": (s.get("stamp_rule") or {}).get("placed_by_stage_finder"),
+                      "gates": {st: g["pass"] for st, g in s["gates"].items()}}))
     return 0
 
 
