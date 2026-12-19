@@ -725,9 +725,10 @@ $R rfpii_nn.registry add --run $W/s1 --version S_1 --stage A --round 1 --where "
 (cd rust && CARGO_BUILD_JOBS=2 cargo build --release)
 rust/target/release/rfpii redact $SRC --templates templates --out $OUT --nn-stage-b $W/s1 --vlm-audit --local-review $W/s1 --nn-unpromoted
 
-# golden vectors, when pre.py or the models change on purpose
-$R rfpii_nn.golden --out nn/tests/fixtures/nn/golden.json --models $W/s1
-RFPII_NN_MODELS=$W/s1 cargo test --release --test nn_golden    # without it, the outputs test skips and says so
+# golden vectors, when pre.py or the models change on purpose (the committed
+# ones were made with round 2's folder: S_2's M2 and R1, M1 of S_1)
+$R rfpii_nn.golden --out nn/tests/fixtures/nn/golden.json --models $W/s2
+RFPII_NN_MODELS=$W/s2 cargo test --release --test nn_golden    # without it, the outputs test skips and says so
 ```
 
 ### The Rust loader
