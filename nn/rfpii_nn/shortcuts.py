@@ -32,7 +32,7 @@ import argparse
 import json
 import os
 import sys
-from concurrent.futures import ProcessPoolExecutor
+import multiprocessing as mp
 
 import cv2
 import numpy as np
@@ -163,6 +163,7 @@ def tally(labels, a1, boxes, thresholds, skip):
 
 
 def run(models_dir, gold, templates, workers=4, limit=None):
+    cv2.setNumThreads(1)
     ds = Dataset(os.path.join(gold, "synthetic"))
     thresholds = json.load(open(os.path.join(models_dir, "run.json"), encoding="utf-8"))["m2"]["thresholds"]
     ref_sizes = {}
@@ -172,8 +173,11 @@ def run(models_dir, gold, templates, workers=4, limit=None):
             ref_sizes[n] = s
     entries = ds.index[:limit] if limit else ds.index
     jobs = [(ds.image_path(e), ds.labels(e), ref_sizes) for e in entries]
-    with ProcessPoolExecutor(workers, initializer=_init, initargs=(models_dir,)) as ex:
-        got = list(ex.map(_page, jobs, chunksize=4))
+    # the workers are forked before any thread starts here (as shadow's):
+    # an executor's threads, or OpenCV's pool in this process, held across
+    # a fork left every worker waiting on a lock
+    with mp.get_context("fork").Pool(workers, _init, (models_dir,)) as pool:
+        got = pool.map(_page, jobs, chunksize=4)
     res = {"pages": len(jobs), "tests": {}}
     for t in TESTS:
         r = {"pages": 0, "class_and_turn": {"plain": [0, 0], "covered": [0, 0]}, "recall": {c: {"plain": [0, 0], "covered": [0, 0]} for c in FIELDS},
