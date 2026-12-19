@@ -329,8 +329,18 @@ class Prep:
         if len(fault_v) < 20 or len(agreed_v) < 20:
             return "(too few boxes for statistics)"
         a, b = np.array(fault_v), np.array(agreed_v)
-        rows = ["Head features at the centre cell of each box: mean (sd) over the fault's {} boxes, then over {} signature boxes "
-                "the student and the teacher agree on:".format(len(a), len(b))]
+        rows = []
+        C = self.part.w.shape[0]
+        for name in ("signature", "comment_text", "comments"):
+            k = models.CLASSES.index(name)
+            if k >= C:
+                continue
+            la, lb = a @ self.part.w[k] + self.part.b[k], b @ self.part.w[k] + self.part.b[k]
+            sg = lambda z: 1 / (1 + np.exp(-z))
+            rows.append(f"class {name} at the centre cell: logit median {g4(np.median(la))} (score {g4(sg(np.median(la)))}) at the fault's boxes; "
+                        f"median {g4(np.median(lb))} (score {g4(sg(np.median(lb)))}) at the agreed signatures; its threshold {g4(self.part.th[k])}")
+        rows.append("Head features at the centre cell of each box: mean (sd) over the fault's {} boxes, then over {} signature boxes "
+                    "the student and the teacher agree on:".format(len(a), len(b)))
         for k in range(a.shape[1]):
             rows.append(f"feature {k}: fault {g4(a[:, k].mean())} ({g4(a[:, k].std())}); agreed signatures {g4(b[:, k].mean())} ({g4(b[:, k].std())})")
         return "\n".join(rows)
