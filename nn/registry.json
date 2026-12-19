@@ -242,6 +242,173 @@
    ]
   },
   {
+   "model": "M2",
+   "name": "M2 field detector",
+   "version": "S_1'",
+   "stage": "A",
+   "round": 1,
+   "onnx": {
+    "file": "m2.onnx",
+    "sha256": "bcfe9ae9858b4dcb5eb92e344aace2c9122e6aa6d5db5173029faf749caa8f69",
+    "bytes": 4611657,
+    "opset": 17,
+    "parity": {
+     "max_abs_diff": 9.918212890625e-05,
+     "same_answers": true,
+     "inputs": 2
+    }
+   },
+   "kept_at": "project cloud instance:/home/user/nn-data/work/m4/s1r/m2.onnx",
+   "created": "2026-12-19T02:15:06+00:00",
+   "recipe": "nn/recipes/m2-r1.json",
+   "seed": 30312,
+   "commit": "75ff89a8b90957b934837ee9c3f1942f239f7ed8+changes",
+   "versions": {
+    "python": "3.13.18",
+    "torch": "2.16.0+cu132",
+    "numpy": "2.5.3",
+    "opencv": "5.1.0",
+    "onnx": "1.24.0",
+    "onnxruntime": "1.29.0"
+   },
+   "params": 1151262,
+   "data": {
+    "train_pages": 6704,
+    "val_pages": 400,
+    "by_source": {
+     "synthetic": 1986,
+     "teacher": 4718
+    },
+    "data_list_sha256": "e056abbe974860324095a12158923f2097a8ad820c9a0014d789c0811dcdf309",
+    "real_forms": true
+   },
+   "card": "nn/cards/m2-s1-repaired.md",
+   "trained_from": {
+    "run": "s0",
+    "file": "m2.pt",
+    "sha256": "699fe6eee724fb44f4a1a094612630fd9247f338668fe4f43477bab02b99220c",
+    "grown": [
+     "hm_out.weight",
+     "hm_out.bias"
+    ]
+   },
+   "thresholds": [
+    0.25,
+    0.35,
+    0.35,
+    0.4,
+    0.4,
+    0.3,
+    0.5,
+    0.4,
+    0.4,
+    0.2
+   ],
+   "input": {
+    "side": 1280
+   },
+   "classes": [
+    "signature",
+    "id_number",
+    "phone_number",
+    "name",
+    "stamp",
+    "results_region",
+    "agents_table",
+    "declaration",
+    "comments",
+    "comment_text"
+   ],
+   "repair": {
+    "from": "s1",
+    "changes": [
+     {
+      "what": "weight",
+      "class": "comment_text",
+      "channel": 5,
+      "from": 0.059696,
+      "to": 0.25
+     }
+    ]
+   }
+  },
+  {
+   "model": "M2",
+   "name": "M2 field detector",
+   "version": "S_2",
+   "stage": "A",
+   "round": 2,
+   "onnx": {
+    "file": "m2.onnx",
+    "sha256": "ba9b196a3a01bd9177d360be541a97a232ebc3600e5ac6e7f66edef229c3015e",
+    "bytes": 4611657,
+    "opset": 17,
+    "parity": {
+     "max_abs_diff": 0.0010986328125,
+     "same_answers": true,
+     "inputs": 18
+    }
+   },
+   "kept_at": "project cloud instance:/home/user/nn-data/work/m4/s2/m2.onnx",
+   "created": "2026-12-19T07:13:01+00:00",
+   "recipe": "nn/recipes/m2-r2.json",
+   "seed": 30322,
+   "commit": "d00856cdd5748af84ea7e1092e035d473a4922b7",
+   "versions": {
+    "python": "3.13.18",
+    "torch": "2.16.0+cu132",
+    "numpy": "2.5.3",
+    "opencv": "5.1.0",
+    "onnx": "1.24.0",
+    "onnxruntime": "1.29.0"
+   },
+   "params": 1151262,
+   "data": {
+    "train_pages": 6704,
+    "val_pages": 400,
+    "by_source": {
+     "synthetic": 1986,
+     "teacher": 4718
+    },
+    "data_list_sha256": "e056abbe974860324095a12158923f2097a8ad820c9a0014d789c0811dcdf309",
+    "real_forms": true
+   },
+   "card": "nn/cards/m2-s2.md",
+   "trained_from": {
+    "run": "s1r",
+    "file": "m2.pt",
+    "sha256": "e4062c7a71fc5f4c9dfdd9a0d6490b9c5cd49656e5f314c220251dd0141c6c66",
+    "grown": []
+   },
+   "thresholds": [
+    0.25,
+    0.3,
+    0.35,
+    0.5,
+    0.45,
+    0.35,
+    0.5,
+    0.55,
+    0.35,
+    0.25
+   ],
+   "input": {
+    "side": 1280
+   },
+   "classes": [
+    "signature",
+    "id_number",
+    "phone_number",
+    "name",
+    "stamp",
+    "results_region",
+    "agents_table",
+    "declaration",
+    "comments",
+    "comment_text"
+   ]
+  },
+  {
    "model": "R1",
    "name": "R1 leak checker",
    "version": "S_1",
@@ -305,6 +472,71 @@
     0.2
    ],
    "card": "nn/cards/r1-s1.md"
+  },
+  {
+   "model": "R1",
+   "name": "R1 leak checker",
+   "version": "S_2",
+   "stage": "A",
+   "round": 2,
+   "onnx": {
+    "file": "r1.onnx",
+    "sha256": "0570004b51c5113750c5b895596b383de61699033d85f431f3b13dc4b660e977",
+    "bytes": 998076,
+    "opset": 17,
+    "parity": {
+     "max_abs_diff": 2.384185791015625e-06,
+     "same_answers": true,
+     "inputs": 5
+    }
+   },
+   "kept_at": "project cloud instance:/home/user/nn-data/work/m4/s2/r1.onnx",
+   "created": "2026-12-19T08:02:39+00:00",
+   "recipe": "nn/recipes/r1-r2.json",
+   "seed": 30323,
+   "commit": "d00856cdd5748af84ea7e1092e035d473a4922b7",
+   "versions": {
+    "python": "3.13.18",
+    "torch": "2.16.0+cu132",
+    "numpy": "2.5.3",
+    "opencv": "5.1.0",
+    "onnx": "1.24.0",
+    "onnxruntime": "1.29.0"
+   },
+   "params": 248987,
+   "data": {
+    "crops": 38924,
+    "train": {
+     "ok": 30139,
+     "leak_signature": 3478,
+     "leak_number": 1742
+    },
+    "val": {
+     "ok": 2780,
+     "leak_signature": 163,
+     "leak_number": 77
+    },
+    "real_forms": true
+   },
+   "classes": [
+    "ok",
+    "leak_signature",
+    "leak_number"
+   ],
+   "check_threshold": 0.05,
+   "find_thresholds": [
+    0.15,
+    0.15,
+    0.15,
+    0.5,
+    0.45,
+    0.35,
+    0.5,
+    0.55,
+    0.35,
+    0.25
+   ],
+   "card": "nn/cards/r1-s2.md"
   }
  ]
 }
