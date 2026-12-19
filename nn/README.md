@@ -672,11 +672,12 @@ training round. What it reached is in NEURAL.md §12 ("Milestone 4").
 | | |
 |---|---|
 | `rust/src/nn.rs` | the Rust loader: M1, M2 and R1 from a model folder whose ONNX files' SHA-256s must be versions in `nn/registry.json` (compiled in), at the stage asked or above; the pre-processing of `pre.py`, the decoding of `models.decode`; stage B's second opinion and stage C's review |
-| `rfpii redact --nn-stage-b DIR` | stage B: M2's field boxes over writing the pipeline left visible are masked too (the union, never less), outside results regions, stamps and the comments' writing; a page whose extra blocks pass §0's 5% margin is held; the manifest (`nn`, `nn_found`) and the ledger (`nn`) record the models and their SHA-256s, and `verify --rerun` replays the finds |
+| `rfpii redact --nn-stage-b DIR` | stage B: M2's field boxes over writing the pipeline left visible are masked too (the union, never less), outside results regions and stamps, and in the comments box only a signature the model and the rules both take for one (the owner's policy); a page whose extra blocks pass §0's 5% margin is held; the manifest (`nn`, `nn_found`) and the ledger (`nn`) record the models and their SHA-256s, and `verify --rerun` replays the finds |
 | `rfpii redact --vlm-audit --local-review DIR` | stage C: the local review in place of the cloud review (find with M2 on the published page, check each field's crop with R1; finds become spot masks); nothing leaves the machine |
 | `--nn-unpromoted` | runs models registered below the stage asked, to measure them (the settings are off by default and refused below their stage otherwise) |
 | job file `networks: {models: DIR, second_opinion: true, local_review: true}` | the same in `rfpii job`: stage B on every redact call, stage C in the review of risky pages and the leak-rate sample |
 | `rfpii_nn/review.py` | R1, the leak checker: crops (synthetic redacted pages; real published pages with leaks planted on a copy), training, export, and the review measured end to end |
+| `rfpii_nn/promote.py` | the gate for stages B and C (the owner's decision): §6.2's targets on the gold set, the flagged-disagreement rule, and every leak planted on held-out real redacted pages found, at least 199 |
 | `rfpii_nn/m2wsp.py` | the weight-space tools over M2's programmable part (print, probe, try, diff), a repair session with the local language model, and `apply` (S_k') |
 | `rfpii_nn/golden.py`, `tests/fixtures/nn/` | golden vectors for `rust/tests/nn_golden.rs`: two synthetic pages, the tensors' SHA-256s and the models' outputs |
 | `recipes/m1-r1.json`, `m2-r1.json`, `r1.json` | round 1's recipes (from the last round's weights) and R1's |
@@ -716,6 +717,9 @@ $R rfpii_nn.m2wsp prepare --run $W/s1 --shadow $W/s1/shadow.jsonl --report $W/s1
 $R rfpii_nn.m2wsp session --prep $W/s1-repair --model MODEL.gguf --out $W/s1-repair/session
 $R rfpii_nn.m2wsp apply --run $W/s1 --edit $W/s1-repair/session/answer.json --out $W/s1r
 
+# the gate for B and C (planted-leak tests; register at B or C only if it passes)
+$R rfpii_nn.promote --run $W/s1 --review $W/s1/review-test.json
+
 # register (stage A until the gate says otherwise), build rfpii with the registry, run it
 $R rfpii_nn.registry add --run $W/s1 --version S_1 --stage A --round 1 --where "HOST:$W/s1" --reviewer $W/s1
 (cd rust && CARGO_BUILD_JOBS=2 cargo build --release)
@@ -749,9 +753,14 @@ on the page stood up by M1, put back on the page as stored) are decided one
 by one (`nn::second_opinion`, the counts in the manifest's `nn` record):
 already masked by the pipeline; touching a results region (grown by 4 px
 for a signature, 12 px otherwise) or inside a stamp: dropped, as the
-protected-region gate would; a signature the comments rule reads as the
-comments' writing: dropped; no writing the leak check would read showing
-in it: dropped; otherwise added, as a review's find is (a signature whole,
+protected-region gate would; no writing the leak check would read showing
+in it: dropped; a signature in the comments box (at least half inside M2's
+comments box or the template's comments area): added only when the model
+and the rules both take it for one (the owner's policy: M2 doesn't read it
+as the comments' writing, and the writing showing has the pipeline's shape
+of a signature in the comments, `nn::rules_signature`), left as it is when
+neither does (the comments' writing) or only one does (flagged in the
+round's report); otherwise added, as a review's find is (a signature whole,
 a number as any number). The page is redacted again with the additions;
 every block the pipeline blacked must still be black, and a page whose new
 blocks are more than 5% of the pipeline's is held for a person (§0's
@@ -766,7 +775,9 @@ each with R1, a 0.25 M-parameter CNN on a 64 x 256 crop (the box grown by
 field whose leak share reaches R1's check threshold (chosen on the
 validation pages: the largest under which every validation leak is found)
 is a find, masked as a spot mask, and the page is reviewed again, as with
-the cloud review. In `rfpii job`, the local reviewer takes the vision
+the cloud review. In the comments box a find is kept only when the rules
+take the writing showing for a signature too (as stage B; the spot's record
+says which readings agreed); comment text stays readable. In `rfpii job`, the local reviewer takes the vision
 model's place for risky pages and the leak-rate sample; its findings are
 journalled as `local review` and need no transfer.
 

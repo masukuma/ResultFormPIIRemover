@@ -385,16 +385,30 @@ and the IEBC logo in the protected header is settled as the teacher's; a
 field both see whose student box, grown by a block, covers every block the
 teacher blacked in it differs only in extent, and is settled.
 
-Milestone 4 adds **the comments rule**, with a class of its own for the
-comments' writing (`comment_text`, M2's tenth class, learnt from the pen
-of synthetic pages): a student signature box at least half inside the
-student's comments box, at least half covered by its comment_text boxes,
-the best of which scores higher than the signature, is the comments'
-writing, which stays readable (today's policy), and is settled; stage B
-drops it too (`nn::comment_writing`). A signature the student reads as a
-signature more than as writing, inside the comments box or not, is not
-settled by it: it stays a kind-1 flag until the owner decides what a
-signature in the comments box is (§13).
+Milestone 4 adds **the comments box's policy** (the owner's decision of 19
+December 2026: mask signatures only; comment text stays readable). A
+student signature box with writing showing, at least half inside the
+student's comments box or the template's comments area, is read twice
+(`rfpii_nn/disagree.py`, `nn::second_opinion` and `nn::review` in Rust):
+
+- **the model's reading**: a signature, unless the comments rule reads it
+  as the comments' writing: at least half covered by the student's
+  `comment_text` boxes (M2's tenth class, learnt from the pen of
+  synthetic pages), the best of which scores higher than the signature;
+- **the rules' reading**: a signature when the writing showing in the box
+  has the shape the pipeline asks of a signature in the comments (DESIGN.md,
+  "Comments on a templated form"): a joined stroke at least 1.4 text
+  heights wide that isn't a straight line, and fewer than 8 letter-sized
+  pieces, at the template's text height on the page. OCR's reading, which
+  the pipeline also asks, is not repeated.
+
+Both readings a signature: it is masked, as a signature anywhere else is;
+the disagreement is settled for the student (today's output shows a
+signature the policy hides, which the round's report lists for the owner),
+stage B adds it and the local review keeps it as a find. Neither: the
+comments' writing, settled, and left readable. Only one: it stays a
+flagged kind-1 disagreement, as before the decision, and stage B and the
+local review leave it as it is.
 
 **How flagged disagreements count against a gate** (proposed by milestone
 3; `disagree.gate`). A flagged disagreement is one no rule settled, and no
@@ -404,8 +418,10 @@ would do the most harm at the stage it guards:
 - **kind 1, from stage B** (the student's boxes are added as masks): a
   false find, a mask with nothing to hide under it. Flagged kind-1 boxes
   must be under 0.5% of the student's field boxes on the shadow sample, and
-  on no page may the blocks they would black (each box whole, an upper
-  bound) exceed §0's margin of 5% more blacked blocks. A kind-1 box the
+  on no page may the blocks stage B would add (the flagged boxes outside
+  the comments box and the comments' signatures both readings take for one,
+  each box whole, an upper bound) exceed §0's margin of 5% more blacked
+  blocks. A kind-1 box the
   results-region or stamp rule settled against the student is never masked
   (stage B drops any box the protected-region gate would refuse) and is
   reported as collateral;
@@ -460,8 +476,23 @@ says for a single leak (remediation, and an incident once released).
 ## 7. Promotion: what the network is trusted to do, stage by stage
 
 Each stage is a setting, can be turned off at once, and needs the
-targets of §6.2 met on the gold set and a sample of live output checked by
-a person. A version made by weight-space programming is promoted by the
+targets of §6.2 met on the gold set and a check of its output. With no
+reviewers, the owner decided on 19 December 2026 that **planted-leak
+tests** replace a person's look at live output for stages B and C
+(`rfpii_nn/promote.py`): known leaks are planted locally on held-out real
+redacted pages (pages of constituencies no network or reviewer trained on;
+a mask the teacher made undone or cut back on a copy, kept as a leak only
+where the leak check then reads writing), and **every one must be found**,
+by stage B's additions for B and by the local review for C, with at least
+199 of them (the 95% lower bound on the recall, 0.05^(1/n) with all n
+found, then reaches 0.985, the recall at which HARNESS.md §8's leak-rate
+bound still holds: §12, milestone 4); together with §6.2's targets on the
+gold set and the flagged-disagreement rule below, on all the shadow's
+pages and on those of constituencies the round never trained on. No
+person looks. A version is registered at B or C only when this gate
+passes, and `rfpii` keeps the setting off unless asked for (and refuses a
+version registered below the stage asked). Stages D and E still need a
+person's check of live output. A version made by weight-space programming is promoted by the
 same gate as a trained one, never on the language model's word: it can
 find and repair faults but cannot certify a network (§5). Stage E also
 needs every shortcut test (§5) passed, and every flag of the reading
@@ -1097,11 +1128,26 @@ Decided by the owner on 9 November 2026:
 - **Repairs:** a repaired version is not promoted before a training round
   confirms it (§5).
 
+Decided by the owner on 19 December 2026:
+
+- **The check before promotion to B and C:** planted-leak tests in place
+  of a person's look at live output: every leak planted locally on
+  held-out real redacted pages found (at least 199), with §6.2's targets
+  and the flagged-disagreement rule (§7). No person looks.
+- **The comments box:** mask signatures only. Comment text stays
+  readable; ink the model and the rules both take for a signature inside
+  the comments box is masked, as a signature anywhere else is; where only
+  one of them calls it a signature, it stays a flagged kind-1
+  disagreement (§6.3).
+
 Still open:
 
-- **A person's check before promotion:** §7 asks for a sample of live
-  output checked by a person at each stage; with no reviewers, what
-  replaces it?
+- **A person's check for stages D and E** (§7): planted-leak tests cover
+  what B and C can do (only add masks); D publishes held pages and E can
+  hide less, which a planted test of masks the teacher made doesn't cover.
+- **§0's margin at stage B:** every page to which stage B adds a whole
+  signature passes the 5% margin and is held for a person, of whom there
+  are none (§12, milestone 4).
 
 ## Sources on weight-space programming
 
