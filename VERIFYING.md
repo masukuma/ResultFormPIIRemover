@@ -131,6 +131,12 @@ image:
   must also be identical, so the whole image can't be re-compressed.
 - **Results checked again in pixels.** The pixels inside each results region
   are also decoded from both files and compared directly.
+- **Without the original,** `verify` can only check that every listed block
+  decodes to black, not that the rest is unchanged. On a JPEG page it checks
+  the luma (brightness): the edit blacks each listed block's luma and sets
+  to neutral grey only the colour blocks wholly inside the mask (a colour
+  block covers 16×16 pixels on most photos), so a black block at a mask's
+  edge can carry a tint from coloured ink beside it.
 - **Shown the same way.** Each published page shows its image as the
   original does: same page size, and turned or mirrored the same way (a
   photo's EXIF orientation, or how the original PDF places and rotates its

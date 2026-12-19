@@ -97,6 +97,20 @@ fn decode_gray(data: &[u8]) -> Result<Mat> {
     Ok(imgcodecs::imdecode(&buf, imgcodecs::IMREAD_GRAYSCALE | imgcodecs::IMREAD_IGNORE_ORIENTATION)?)
 }
 
+/// Every pixel of the listed blocks is black (at most 8). On a JPEG page
+/// that is its luma, decoded as such: the edit blacks the luma blocks and
+/// sets to neutral grey only the chroma blocks wholly masked (DESIGN.md,
+/// "The edit is restricted to black blocks"), so a black block at a
+/// mask's edge may decode to colour beside coloured ink, and its RGB is not
+/// black. Other pages are checked in every channel.
+pub fn listed_blocks_black(img_bytes: &[u8], declared: &Grid, is_jpeg: bool) -> Result<bool> {
+    let img = if is_jpeg { decode_gray(img_bytes)? } else { io::decode_bytes(img_bytes)? };
+    let mask = util::bytes(&proof::to_pixels(declared, img.rows(), img.cols())?)?;
+    let px = util::bytes(&img)?;
+    let ch = img.channels() as usize;
+    Ok(mask.iter().enumerate().filter(|&(_, &v)| v != 0).all(|(i, _)| px[i * ch..(i + 1) * ch].iter().all(|&c| c <= 8)))
+}
+
 /// Pixels of `a` and `b` (same size) inside a polygon are identical.
 /// A protected region's pixels: its polygon, less the blocks of the fields'
 /// bands hidden across it (a stamp's `except_blocks`).
@@ -381,11 +395,8 @@ pub fn verify(a: &VerifyArgs) -> Result<Report> {
             if hits == 0 { format!("page {}: no blacked block touches the {}", shown, what) } else { format!("page {}: {} blacked blocks inside protected results regions or stamps", shown, hits) },
         );
         let Some(sps) = &src_pages else {
-            let mask = util::bytes(&proof::to_pixels(&declared, red_px.rows(), red_px.cols())?)?;
-            let px = util::bytes(&red_px)?;
-            let ch = red_px.channels() as usize;
-            let dark = mask.iter().enumerate().filter(|&(_, &v)| v != 0).all(|(i, _)| px[i * ch..(i + 1) * ch].iter().all(|&c| c <= 8));
-            r.add(dark, format!("page {}: all {} listed blocks are black", shown, declared.count()));
+            let dark = listed_blocks_black(img_bytes, &declared, is_jpeg)?;
+            r.add(dark, format!("page {}: all {} listed blocks are black{}", shown, declared.count(), if is_jpeg { " (luma, as the DCT edit blacks them)" } else { "" }));
             if let Some(d) = a.overlay_dir {
                 save(d, a.redacted, n, &overlay(&red_px, &declared, &protected)?)?;
             }
@@ -543,4 +554,36 @@ pub fn reinfer(m: &Value, original: &Path, dir: &Path) -> Result<Vec<String>> {
         out.push(format!("reinfer: no page of this form was read by stage {}", stage));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A colour JPEG (4:2:0) with blue ink just right of a blacked column:
+    /// the luma blocks are black, but the chroma block they share with the
+    /// ink keeps its colour, so their RGB is not; without the original,
+    /// verify checks the luma.
+    #[test]
+    fn black_luma_beside_coloured_ink_is_black() {
+        let mut img = Mat::new_rows_cols_with_default(64, 64, core::CV_8UC3, Scalar::all(255.0)).unwrap();
+        imgproc::rectangle(&mut img, core::Rect::new(40, 0, 24, 64), Scalar::new(255.0, 0.0, 0.0, 0.0), -1, imgproc::LINE_8, 0).unwrap();
+        let jpg = io::encode(&img, "jpg", 90).unwrap();
+        let mut g = Grid::new(8, 8);
+        for r in 0..8 {
+            g.set(r, 4, true); // x 32..40: half of the 16 px chroma block x 32..48
+        }
+        let red = proof::redact_jpeg(&jpg, &g).unwrap();
+        assert!(red.chroma_blocks.as_ref().is_some_and(|c| !c.any()), "no chroma block is wholly masked");
+        let px = io::decode_bytes(&red.data).unwrap();
+        let rgb = util::bytes(&px).unwrap();
+        let coloured = (0..64).any(|y| (32..40).any(|x| rgb[(y * 64 + x) * 3..(y * 64 + x) * 3 + 3].iter().any(|&c| c > 8)));
+        assert!(coloured, "the shared chroma block colours the black luma");
+        assert!(listed_blocks_black(&red.data, &g, true).unwrap());
+        // a listed block that was not blacked fails, in luma or in pixels
+        let mut more = g.clone();
+        more.set(0, 2, true);
+        assert!(!listed_blocks_black(&red.data, &more, true).unwrap());
+        assert!(!listed_blocks_black(&red.data, &g, false).unwrap());
+    }
 }
