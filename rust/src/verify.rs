@@ -473,6 +473,10 @@ pub fn verify(a: &VerifyArgs) -> Result<Report> {
             nn_stage_d: None,
             nn_stage_d_job_review: false,
             nn_stage_d_all: false,
+            // and stage E's (`nn_stage_e`), with the templates' check made again
+            nn_stage_e: None,
+            nn_stage_e_job_review: false,
+            nn_stage_e_misses: st["nn_stage_e"]["misses"].as_str().and_then(crate::held::Misses::parse).unwrap_or_default(),
         };
         if let Some(o) = m.get("ocr") {
             let now = crate::ocr::info().map(|i| i["models"].clone()).unwrap_or(Value::Null);
@@ -496,18 +500,18 @@ pub fn verify(a: &VerifyArgs) -> Result<Report> {
     Ok(r)
 }
 
-/// `verify --reinfer DIR`: the networks a manifest records (stage D's: M1
-/// to M4, from DIR, which must hold the very files recorded) run again on
-/// the original's pages stage D read, and how close they come to the
+/// `verify --reinfer DIR`: the networks a manifest records (stage D's or
+/// stage E's: M1 to M4, from DIR, which must hold the very files recorded)
+/// run again on the original's pages the stage read, and how close they come to the
 /// outputs recorded (`held::closeness`: M1's answer, M2's boxes by IoU,
 /// M4's slots, M3's tiles by hash). A check on the models, not on the
 /// form: the form's proof never depends on it. One line per page, each
 /// with its closeness as JSON.
 pub fn reinfer(m: &Value, original: &Path, dir: &Path) -> Result<Vec<String>> {
     let mut out = Vec::new();
-    let recorded = &m["settings"]["nn_stage_d"];
+    let (recorded, key, stage) = if m["settings"]["nn_stage_e"].is_null() { (&m["settings"]["nn_stage_d"], "nn_stage_d", "D") } else { (&m["settings"]["nn_stage_e"], "nn_stage_e", "E") };
     if recorded.is_null() {
-        out.push("reinfer: no network read any page of this form (stage D was off)".into());
+        out.push("reinfer: no network read any page of this form (stages D and E were off)".into());
         return Ok(out);
     }
     let c = crate::nn::check_with(dir, &crate::nn::registry()?, "A", false, true, true)?;
@@ -529,14 +533,14 @@ pub fn reinfer(m: &Value, original: &Path, dir: &Path) -> Result<Vec<String>> {
         Some(k) => vec![io::source_page(&src, &data, k)?.0],
     };
     for (i, p) in m["pages"].as_array().into_iter().flatten().enumerate() {
-        let Some(rec) = p.get("nn_stage_d").and_then(|d| crate::held::HeldRead::from_value(&d["read"])) else { continue };
+        let Some(rec) = p.get(key).and_then(|d| crate::held::HeldRead::from_value(&d["read"])) else { continue };
         let Some(sp) = pages.get(i) else { continue };
         let again = crate::held::read_held(&c, &sp.pixels)?.as_recorded();
         let close = crate::held::closeness(&rec, &again);
-        out.push(format!("reinfer: page {}: stage D's networks run again {}: {}", page.unwrap_or(i + 1), if close["identical"] == true { "give the outputs recorded" } else { "differ from the outputs recorded" }, close));
+        out.push(format!("reinfer: page {}: stage {}'s networks run again {}: {}", page.unwrap_or(i + 1), stage, if close["identical"] == true { "give the outputs recorded" } else { "differ from the outputs recorded" }, close));
     }
     if out.is_empty() {
-        out.push("reinfer: no page of this form was read by stage D".into());
+        out.push(format!("reinfer: no page of this form was read by stage {}", stage));
     }
     Ok(out)
 }

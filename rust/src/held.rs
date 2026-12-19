@@ -17,6 +17,12 @@
 //! rules and the release gate as any page. A page stage D publishes is
 //! always reviewed (`process.rs`). Whatever any gate refuses stays held.
 //!
+//! Stage E (NEURAL.md §7, `mask_primary`) reads every page so, the
+//! networks as the primary reader, and takes the templates' result on the
+//! same page as a check: a block the templates black and the networks
+//! don't is a flagged miss, masked too or the page held, so that no page
+//! publishes with a block the templates hide left visible.
+//!
 //! What the networks read is recorded in the manifest (`HeldRead::to_value`)
 //! and replayed by `verify --rerun`: the proof of a published form never
 //! depends on running a network again. `verify --reinfer` runs them again
@@ -289,12 +295,167 @@ fn number_zone(name: &str, r: &[f64; 4], class: &str) -> Zone {
     z
 }
 
+/// The stamp radii stages D and E look for on a page `rows` x `cols` px:
+/// the pipeline's 60 to 135 px at 2,340 px on the long side.
+pub fn stamp_range(rows: i32, cols: i32) -> (f64, f64) {
+    let k = cols.max(rows) as f64 / 2340.0;
+    (60.0 * k, 135.0 * k)
+}
+
+/// The stamps the pipeline's own stamp finder places on a page as stages
+/// D and E run it before any mask (`stamps::find`, no text lines): the
+/// rings. Stamps it finds round the masks (`stamps::near`) depend on the
+/// masks, so are not among them. `rfpii dataset stamps` runs it over a
+/// dataset's pages, for the owner's stamp rule (NEURAL.md §6.3: a stamp
+/// M2 misses counts against D and E only where this misses it too).
+pub fn stage_stamps(img: &Mat) -> Result<Vec<Stamp>> {
+    stamps::find(img, stamp_range(img.rows(), img.cols()), &[], None)
+}
+
+/// What stage E does with a block the templates black and the networks
+/// don't (NEURAL.md §7, §6.3 kinds 2 and 4: a flagged miss): `Union` masks
+/// it too (the page publishes with at least what the templates hide, and
+/// the miss is recorded and flagged), `Hold` holds the page. Either way no
+/// page publishes with a block the templates black left visible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Misses {
+    #[default]
+    Union,
+    Hold,
+}
+
+impl Misses {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Misses::Union => "union",
+            Misses::Hold => "hold",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Misses> {
+        match s {
+            "union" => Some(Misses::Union),
+            "hold" => Some(Misses::Hold),
+            _ => None,
+        }
+    }
+}
+
+/// The templates' reading of a page stage E reads (`pipeline::redact_page_at`
+/// with no review finds): a check against the networks', never what the
+/// page is masked from alone.
+pub struct TemplateCheck<'a> {
+    pub page: &'a PageResult,
+    pub misses: Misses,
+}
+
+/// Blocks of `missed` in 8-connected regions, split by whether a region
+/// touches a block of `own` (8-neighbours): (regions, blocks) touching
+/// (a mask cut short: kind 4) and away (a field missed: kind 2).
+pub fn miss_regions(missed: &crate::util::Grid, own: &crate::util::Grid) -> Result<((usize, usize), (usize, usize))> {
+    if !missed.any() {
+        return Ok(((0, 0), (0, 0)));
+    }
+    let (rows, cols) = (missed.rows, missed.cols);
+    let bin: Vec<u8> = missed.data.iter().map(|&b| if b { 255 } else { 0 }).collect();
+    let (lab, st, _) = util::components(&util::from_bytes(rows as i32, cols as i32, &bin)?)?;
+    let lv: Vec<i32> = lab.data_typed::<i32>()?.to_vec();
+    let n = st.len();
+    let mut touches = vec![false; n];
+    for r in 0..rows {
+        for c in 0..cols {
+            let l = lv[r * cols + c] as usize;
+            if l == 0 || touches[l] {
+                continue;
+            }
+            'nb: for dr in -1i64..=1 {
+                for dc in -1i64..=1 {
+                    let (rr, cc) = (r as i64 + dr, c as i64 + dc);
+                    if rr >= 0 && cc >= 0 && (rr as usize) < rows && (cc as usize) < cols && own.get(rr as usize, cc as usize) {
+                        touches[l] = true;
+                        break 'nb;
+                    }
+                }
+            }
+        }
+    }
+    let (mut k4, mut k2) = ((0, 0), (0, 0));
+    for (l, s) in st.iter().enumerate().skip(1) {
+        let b = s[4] as usize;
+        if touches[l] {
+            k4 = (k4.0 + 1, k4.1 + b);
+        } else {
+            k2 = (k2.0 + 1, k2.1 + b);
+        }
+    }
+    Ok((k2, k4))
+}
+
+/// The share of `px` (255 = blacked) inside the rect (page px, clipped).
+fn black_share(px: &[u8], cols: usize, rows: usize, r: &[f64; 4]) -> f64 {
+    let [x0, y0, x1, y1] = clip(r, cols, rows);
+    let n = ((x1 - x0).max(0) * (y1 - y0).max(0)) as usize;
+    if n == 0 {
+        return 0.0;
+    }
+    let mut k = 0usize;
+    for y in y0..y1 {
+        let row = &px[y as usize * cols..(y as usize + 1) * cols];
+        k += row[x0 as usize..x1 as usize].iter().filter(|&&v| v != 0).count();
+    }
+    k as f64 / n as f64
+}
+
 /// The page stage D masks from its read (`read_held`, or a manifest's to
 /// replay), with `extra` (the review's finds and spot masks) masked as on
 /// any page; `template`: the template of the printing M1 names. Every gate
 /// of a page the templates read; a page any refuses fails, with why.
 pub fn mask_held(img: &Mat, read: &HeldRead, extra: &[Found], template: Option<&Template>, ms: &MaskSettings, rng: &mut PyRandom, verify: bool) -> Result<PageResult> {
+    Ok(mask_read(img, read, extra, template, ms, rng, verify, None)?.0)
+}
+
+/// Stage E (NEURAL.md §7): the page masked from the networks' read as
+/// stage D masks it, with the templates as a check where they read the
+/// page (`check`, their result on it): a number the templates split
+/// hides the characters they hide (and at least as many as the rules ask);
+/// the results regions the templates protect are protected too; and every
+/// block the templates black and the networks don't is a flagged miss
+/// (kind 2 where no mask of the networks' is next to it, kind 4 where one
+/// is: a mask cut short), masked too or the page held (`Misses`). After
+/// the stamp rule every block the templates black must be black, or the
+/// page is held. Returns the page and what the check found (the
+/// manifest's `nn_stage_e.check`).
+#[allow(clippy::too_many_arguments)]
+pub fn mask_primary(img: &Mat, read: &HeldRead, extra: &[Found], template: Option<&Template>, ms: &MaskSettings, rng: &mut PyRandom, verify: bool, check: &TemplateCheck) -> Result<(PageResult, Value)> {
+    mask_read(img, read, extra, template, ms, rng, verify, Some(check))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mask_read(img: &Mat, read: &HeldRead, extra: &[Found], template: Option<&Template>, ms: &MaskSettings, rng: &mut PyRandom, verify: bool, check: Option<&TemplateCheck>) -> Result<(PageResult, Value)> {
     let t0 = Instant::now();
+    // the templates' blocks, where they read the page
+    let tpage = check.map(|c| c.page).filter(|p| p.ok && p.blocks.is_some());
+    let mut rec = match check {
+        None => Value::Null,
+        Some(c) => {
+            let mut t = json!({"ok": c.page.ok, "template": c.page.template, "ms": round_n(c.page.ms, 1)});
+            if c.page.ok {
+                t["blocks"] = json!(c.page.blocks.as_ref().map(|b| b.count()).unwrap_or(0));
+            } else {
+                t["reason"] = json!(c.page.reason);
+            }
+            json!({"templates": t, "policy": c.misses.name(), "m1_printing_agrees": c.page.ok && c.page.template == read.m1.printing})
+        }
+    };
+    let out = mask_read_inner(img, read, extra, template, ms, rng, verify, check, tpage, &mut rec)?;
+    let mut out = out;
+    out.ms = t0.elapsed().as_secs_f64() * 1000.0;
+    Ok((out, rec))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mask_read_inner(img: &Mat, read: &HeldRead, extra: &[Found], template: Option<&Template>, ms: &MaskSettings, rng: &mut PyRandom, verify: bool, check: Option<&TemplateCheck>, tpage: Option<&PageResult>, rec: &mut Value) -> Result<PageResult> {
+    let t0 = Instant::now();
+    let stage = if check.is_some() { "stage E" } else { "stage D" };
     let gray = util::gray(img)?;
     let (rows, cols) = (gray.rows(), gray.cols());
     let fail = |reason: String, masks: Vec<Value>, notes: Vec<String>| PageResult {
@@ -303,7 +464,7 @@ pub fn mask_held(img: &Mat, read: &HeldRead, extra: &[Found], template: Option<&
         template: read.m1.printing.clone(),
         inliers: 0,
         score: read.m1.printing_p,
-        reason: format!("stage D: {}", reason),
+        reason: format!("{}: {}", stage, reason),
         ms: t0.elapsed().as_secs_f64() * 1000.0,
         masks,
         notes,
@@ -330,8 +491,7 @@ pub fn mask_held(img: &Mat, read: &HeldRead, extra: &[Found], template: Option<&
     }
 
     // stamps: M2's, and the pipeline's own rules' (as on any page)
-    let k = cols.max(rows) as f64 / 2340.0;
-    let r_range = (60.0 * k, 135.0 * k);
+    let r_range = stamp_range(rows, cols);
     let maps = stamps::ink_maps(img)?;
     let mut on_page = stamps::find(img, r_range, &[], Some(&maps))?;
     for b in &read.stamps {
@@ -342,6 +502,13 @@ pub fn mask_held(img: &Mat, read: &HeldRead, extra: &[Found], template: Option<&
     }
     let stamp_ink = if on_page.is_empty() { None } else { Some(stamps::protect_mask(rows, cols, &on_page, pipeline::STAMP_MARGIN)?) };
 
+    // stage E: the templates' blacked blocks as pixels (255), where they read
+    let tblocks = tpage.and_then(|p| p.blocks.clone()).filter(|b| b.rows == (rows as usize).div_ceil(crate::proof::BLOCK) && b.cols == (cols as usize).div_ceil(crate::proof::BLOCK));
+    let tpx: Option<Vec<u8>> = match &tblocks {
+        Some(b) => Some(util::bytes(&crate::proof::to_pixels(b, rows, cols)?)?),
+        None => None,
+    };
+    let mut adopted = 0usize;
     let ident = masking::homography(util::IDENTITY);
     let mut canvas = util::full_u8(rows, cols, 255)?;
     let mut report: Vec<Value> = Vec::new();
@@ -359,11 +526,37 @@ pub fn mask_held(img: &Mat, read: &HeldRead, extra: &[Found], template: Option<&
         let rule = if f.class == "phone_number" { "phone" } else { "id" };
         let slots = f.slots.clone().unwrap_or_default();
         if nn::m4_plausible(&f.class, slots.len()) {
-            let hidden = masking::choose_hidden(slots.len(), rule, rng, ms);
+            let mut hidden = masking::choose_hidden(slots.len(), rule, rng, ms);
+            let mut from = "rules";
+            // stage E: where the templates hid characters of this number,
+            // the same ones (and as many as the rules ask at least)
+            if let Some(tp) = &tpx {
+                let all = slot_rects(&slots, &(0..slots.len()).collect::<Vec<_>>(), &f.upright);
+                let theirs: Vec<usize> = all.iter().enumerate().filter(|(_, r)| black_share(tp, cols as usize, rows as usize, &stored(read, **r)) >= 0.5).map(|(j, _)| j).collect();
+                if !theirs.is_empty() {
+                    let tail = if rule == "phone" { slots.len().saturating_sub(ms.phone_tail) } else { 0 };
+                    let enough = theirs.iter().filter(|&&j| j >= tail).count() >= hidden.len();
+                    if enough {
+                        hidden = theirs;
+                        from = "templates";
+                    } else {
+                        let mut u: Vec<usize> = theirs.into_iter().chain(hidden).collect();
+                        u.sort_unstable();
+                        u.dedup();
+                        hidden = u;
+                        from = "templates and rules";
+                    }
+                    adopted += 1;
+                }
+            }
             for r in slot_rects(&slots, &hidden, &f.upright) {
                 masking::fill(&mut canvas, &ident, &quad(&stored(read, r), 0.0))?;
             }
-            report.push(json!({"zone": name, "rule": rule, "mode": "partial", "lines": [{"slots": slots.len(), "hidden": hidden}], "slots_from": "M4"}));
+            let mut r = json!({"zone": name, "rule": rule, "mode": "partial", "lines": [{"slots": slots.len(), "hidden": hidden}], "slots_from": "M4"});
+            if tpx.is_some() {
+                r["hidden_from"] = json!(from);
+            }
+            report.push(r);
         } else {
             // a count the rules don't know: hidden whole, as the pipeline
             // hides a number it can't split
@@ -378,7 +571,8 @@ pub fn mask_held(img: &Mat, read: &HeldRead, extra: &[Found], template: Option<&
     let found_zones = pipeline::mask_found(&mut canvas, &gray, extra, ms, rng, stamp_ink.as_ref(), &mut report)?;
     masking::tag_roles(&mut report, 0, Some("unknown"));
     let mut notes: Vec<String> = vec![format!(
-        "read by stage D: M1 {} ({:.2}), turn {}; M2 placed {} field(s), {} results region(s), {} stamp(s)",
+        "read by {}: M1 {} ({:.2}), turn {}; M2 placed {} field(s), {} results region(s), {} stamp(s)",
+        stage,
         read.m1.printing,
         read.m1.printing_p,
         read.m1.turn,
@@ -386,10 +580,58 @@ pub fn mask_held(img: &Mat, read: &HeldRead, extra: &[Found], template: Option<&
         read.regions.len(),
         read.stamps.len()
     )];
+    // stage E: the templates' blocks against the networks' own masks
+    // (before the stamp rule): a block they black and the networks don't is
+    // a flagged miss, kind 2 away from the networks' masks, kind 4 next to one
+    if let (Some(tb), Some(tp)) = (&tblocks, &tpx) {
+        let hide: Vec<u8> = util::bytes(&canvas)?.iter().map(|&v| (v == 0) as u8).collect();
+        let own = crate::proof::to_blocks(&util::from_bytes(rows, cols, &hide)?)?;
+        let missed = tb.and_not(&own);
+        let ((r2, b2), (r4, b4)) = miss_regions(&missed, &own)?;
+        let missed_n = missed.count();
+        rec["networks_blocks"] = json!(own.count());
+        // the networks' own blocks, for measuring them alone (the gate)
+        rec["networks_grid"] = crate::proof::pack(&own);
+        rec["numbers_hidden_as_the_templates_hid"] = json!(adopted);
+        rec["missed_blocks"] = json!(missed_n);
+        rec["kind2"] = json!({"regions": r2, "blocks": b2});
+        rec["kind4"] = json!({"regions": r4, "blocks": b4});
+        if missed_n > 0 {
+            match check.map(|c| c.misses).unwrap_or_default() {
+                Misses::Hold => {
+                    return Ok(fail(
+                        format!("the templates black {} block(s) the networks don't (flagged misses: kind 2 {} region(s), kind 4 {}): held", missed_n, r2, r4),
+                        report,
+                        notes,
+                    ));
+                }
+                Misses::Union => {
+                    // masked too: the page hides at least what the templates hide
+                    let c = canvas.data_bytes_mut()?;
+                    for (i, &v) in tp.iter().enumerate() {
+                        if v != 0 {
+                            c[i] = 0;
+                        }
+                    }
+                    notes.push(format!("stage E: {} block(s) the templates black and the networks don't, masked too (flagged misses: kind 2 {}, kind 4 {})", missed_n, r2, r4));
+                }
+            }
+        }
+    }
     let bands = if ms.masks_stamps() {
         let mut bands = util::full_u8(rows, cols, 255)?;
         for z in zones.iter().chain(&found_zones).chain(&pipeline::found_signatures(extra, ms)) {
             masking::fill(&mut bands, &ident, &masking::stamp_band(z, ms.stamps))?;
+        }
+        // stage E: what the templates black across a stamp stays black, as
+        // their bands do
+        if let Some(tp) = &tpx {
+            let b = bands.data_bytes_mut()?;
+            for (i, &v) in tp.iter().enumerate() {
+                if v != 0 {
+                    b[i] = 0;
+                }
+            }
         }
         Some(bands)
     } else {
@@ -413,8 +655,29 @@ pub fn mask_held(img: &Mat, read: &HeldRead, extra: &[Found], template: Option<&
         util::fill_poly(&mut prot_mask, &poly, 255.0)?;
         protected.push(json!({"name": format!("nn:results_region_{}", i + 1), "polygon": poly.iter().map(|p| json!([np_round(p[0], 1), np_round(p[1], 1)])).collect::<Vec<_>>()}));
     }
+    // stage E: the results regions the templates protect are protected too
+    for p in tpage.map(|p| p.protected.as_slice()).unwrap_or(&[]) {
+        if p.get("circle").is_some() || p.get("kind").and_then(|k| k.as_str()) == Some("stamp") {
+            continue;
+        }
+        let poly: Vec<[f64; 2]> = p["polygon"].as_array().into_iter().flatten().filter_map(|q| Some([q[0].as_f64()?, q[1].as_f64()?])).collect();
+        if poly.len() >= 3 {
+            util::fill_poly(&mut prot_mask, &poly, 255.0)?;
+            let mut q = p.clone();
+            q["name"] = json!(format!("templates:{}", p["name"].as_str().unwrap_or("region")));
+            protected.push(q);
+        }
+    }
     if blocks.and(&crate::proof::to_blocks(&prot_mask)?).any() {
         return Ok(fail("a mask would touch a protected results region".into(), report, notes));
+    }
+    // stage E: after the stamp rule, every block the templates black is black
+    if let Some(tb) = &tblocks {
+        let lifted = tb.and_not(&blocks).count();
+        rec["templates_blocks_left_visible"] = json!(lifted);
+        if lifted > 0 {
+            return Ok(fail(format!("{} block(s) the templates black would be left visible (the networks' stamp rule lifts them)", lifted), report, notes));
+        }
     }
 
     // the leak check: each number as masked, read on the page stood up; no
@@ -534,6 +797,31 @@ mod tests {
         assert!((r[0][0] - (10.0 - 38.0 / 6.0)).abs() < 1e-9 && r[0][2] == 22.0);
         assert!(r[1][0] == 36.0 && (r[1][2] - (48.0 + 38.0 / 6.0)).abs() < 1e-9);
         assert!(r[0][1] == 100.0 - 3.0 - 2.0 && r[0][3] == 120.0 + 2.0 + 2.0);
+    }
+
+    #[test]
+    fn misses_split_into_a_field_missed_and_a_mask_cut_short() {
+        let mut own = util::Grid::new(10, 10);
+        let mut missed = util::Grid::new(10, 10);
+        assert_eq!(miss_regions(&missed, &own).unwrap(), ((0, 0), (0, 0)));
+        // the networks' mask in rows 2..4, cols 2..4; the templates' block
+        // running on to col 5 touches it (kind 4), one far off does not (kind 2)
+        for r in 2..4 {
+            for c in 2..4 {
+                own.data[r * 10 + c] = true;
+            }
+            missed.data[r * 10 + 4] = true;
+            missed.data[r * 10 + 5] = true;
+        }
+        missed.data[8 * 10 + 8] = true;
+        missed.data[8 * 10 + 9] = true;
+        missed.data[9 * 10 + 9] = true;
+        // a diagonal neighbour counts as touching
+        missed.data[4 * 10 + 1] = true;
+        assert_eq!(miss_regions(&missed, &own).unwrap(), ((1, 3), (2, 5)));
+        assert_eq!(Misses::default(), Misses::Union);
+        assert_eq!(Misses::parse("hold").map(|m| m.name()), Some("hold"));
+        assert!(Misses::parse("sometimes").is_none());
     }
 
     #[test]

@@ -26,6 +26,20 @@ pub enum DatasetCmd {
     /// folded, blurred, faint), the teacher's masks and boxes moved with
     /// them: stage D's gate (NEURAL.md §7)
     Degrade(DegradeArgs),
+    /// The stamps the pipeline's own stamp finder places on each page of a
+    /// dataset as stages D and E run it (rings; NEURAL.md §6.3, the owner's
+    /// stamp rule): one JSON line a page
+    Stamps {
+        dataset: PathBuf,
+        /// JSON lines to write (mode 0600): id, size, stamps [cx, cy, r]
+        #[arg(long)]
+        out: PathBuf,
+        /// Only these page ids (one a line)
+        #[arg(long)]
+        ids: Option<PathBuf>,
+        #[arg(long, default_value_t = workers())]
+        workers: usize,
+    },
     /// Check a dataset: hashes, schemas, boxes inside images, masks' sizes
     Check {
         dataset: PathBuf,
@@ -242,6 +256,11 @@ pub fn run(a: DatasetArgs) -> Result<i32> {
             }
             Ok(if failed.is_empty() { 0 } else { 2 })
         }
+        DatasetCmd::Stamps { dataset, out, ids, workers } => {
+            let n = stamps_of(&dataset, &out, ids.as_deref(), workers)?;
+            println!("{}: the stamp finder's rings on {} page(s)", out.display(), n);
+            Ok(0)
+        }
         DatasetCmd::Check { dataset } => {
             let (problems, n) = check::check(&dataset)?;
             for p in &problems {
@@ -274,4 +293,44 @@ pub fn run(a: DatasetArgs) -> Result<i32> {
             Ok(0)
         }
     }
+}
+
+/// `dataset stamps`: the stage's stamp finder (`held::stage_stamps`) on each
+/// page of a dataset, a JSON line a page, in index order.
+fn stamps_of(dataset: &std::path::Path, out: &std::path::Path, ids: Option<&std::path::Path>, workers: usize) -> anyhow::Result<usize> {
+    use opencv::prelude::*;
+    use rayon::prelude::*;
+    use std::io::Write;
+    let only: Option<std::collections::HashSet<String>> = match ids {
+        Some(p) => Some(std::fs::read_to_string(p)?.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()),
+        None => None,
+    };
+    let index: Vec<serde_json::Value> = rfpii::dataset::read_index(dataset)?
+        .into_iter()
+        .filter(|e| only.as_ref().is_none_or(|o| e["id"].as_str().is_some_and(|id| o.contains(id))))
+        .collect();
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(workers.max(1)).build()?;
+    let lines: Vec<anyhow::Result<String>> = pool.install(|| {
+        index
+            .par_iter()
+            .map(|e| {
+                let id = e["id"].as_str().unwrap_or("");
+                let rel = e["image"].as_str().ok_or_else(|| anyhow::anyhow!("{id}: no image"))?;
+                let img = rfpii::io::decode_bytes(&std::fs::read(dataset.join(rel))?)?;
+                let st = rfpii::held::stage_stamps(&img)?;
+                let v: Vec<[f64; 3]> = st.iter().map(|s| [rfpii::pyjson::round_n(s.cx, 1), rfpii::pyjson::round_n(s.cy, 1), rfpii::pyjson::round_n(s.r, 1)]).collect();
+                Ok(serde_json::json!({"id": id, "size": [img.cols(), img.rows()], "stamps": v}).to_string())
+            })
+            .collect()
+    });
+    let mut f = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(out)?
+    };
+    let mut n = 0;
+    for l in lines {
+        writeln!(f, "{}", l?)?;
+        n += 1;
+    }
+    Ok(n)
 }
