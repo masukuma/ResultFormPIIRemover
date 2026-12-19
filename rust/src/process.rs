@@ -529,7 +529,13 @@ pub fn process_document(src: &str, rel: &str, page: Option<usize>, templates: &[
                         // stage C: on this machine, on the area the review looks at
                         Some(c) => {
                             let t0 = std::time::Instant::now();
-                            let mut r = crate::nn::review(c, img)?;
+                            // the comments box's policy reads the writing
+                            // showing: the original less the blocks now blacked
+                            let pg = match p.blocks.as_ref() {
+                                Some(b) => Some(crate::nn::ReviewPage::new(&pixels[i], b, &p.template, p.h.as_ref(), templates)?),
+                                None => None,
+                            };
+                            let mut r = crate::nn::review(c, img, pg.as_ref())?;
                             rec["ms"] = json!(round_n(t0.elapsed().as_secs_f64() * 1000.0, 1));
                             r.found.retain(|f| crate::nn::centre_in(&f.rect, area));
                             for (k, x) in r.record.as_object().unwrap() {

@@ -725,18 +725,32 @@ pub fn touches_regions(b: &[f64; 4], class: &str, regions: &[Vec<[f64; 2]>], row
     Ok(false)
 }
 
-/// The comments rule (milestone 4): a signature box at least half inside
-/// one of the student's comments boxes, and at least half covered by its
-/// `comment_text` boxes, the best of which scores higher than the
-/// signature, is the comments' writing, which stays readable (today's
-/// policy). A signature the student reads as a signature inside the
-/// comments box is not this.
-pub fn comment_writing(sig: &NnBox, boxes: &[NnBox]) -> bool {
+/// Form 34A's printed text height in its reference (template.yaml
+/// `text_h`), for a template that doesn't say
+pub const TEXT_H: f64 = 34.6;
+
+/// Is a signature box in the comments box: at least half inside one of the
+/// student's comments boxes, or inside the template's comments area
+/// (`area`, x0, y0, x1, y1, placed by the alignment)?
+pub fn in_comments(sig: &NnBox, boxes: &[NnBox], area: Option<&[f64; 4]>) -> bool {
     if sig.class != "signature" {
         return false;
     }
-    let in_comments = boxes.iter().any(|b| b.class == "comments" && inside(&sig.rect, &b.rect) >= 0.5);
-    if !in_comments {
+    if area.is_some_and(|a| inside(&sig.rect, a) >= 0.5) {
+        return true;
+    }
+    boxes.iter().any(|b| b.class == "comments" && inside(&sig.rect, &b.rect) >= 0.5)
+}
+
+/// The model's reading in the comments box (`disagree.comment_writing`): a
+/// signature box in the comments box, at least half covered by the
+/// student's `comment_text` boxes, the best of which scores higher than the
+/// signature, is the comments' writing: the model doesn't take it for a
+/// signature. Comment text stays readable (the owner's decision of 19
+/// December 2026); a signature there is masked when the rules take it for
+/// one too (`rules_signature`).
+pub fn comment_writing(sig: &NnBox, boxes: &[NnBox], area: Option<&[f64; 4]>) -> bool {
+    if !in_comments(sig, boxes, area) {
         return false;
     }
     let texts: Vec<&NnBox> = boxes.iter().filter(|b| b.class == "comment_text" && inside(&sig.rect, &b.rect) > 0.0).collect();
@@ -768,6 +782,95 @@ pub fn writing(visible: &Mat, b: &[f64; 4]) -> Result<(usize, usize)> {
     let tall = 8f64.max(0.25 * (y1 - y0) as f64);
     let glyphs = stats.iter().filter(|s| s[3] as f64 >= tall && s[4] > 30).count();
     Ok((px, glyphs))
+}
+
+/// Do the rules take the writing showing in `b` for a signature
+/// (`disagree.rules_signature`)? The pipeline's test for a signature in the
+/// comments (DESIGN.md, "Comments on a templated form"; `generic`'s
+/// `free_signatures`, strict), on the box: after a 2x2 opening, its pieces
+/// (8-connected, at least 20 px at a 34 px text height `h`) hold a joined
+/// stroke at least 1.4 text heights wide that isn't a straight line (its
+/// rotated box at most a quarter of a text height thick and at least two
+/// long), and fewer than 8 letter-sized pieces (at most one text height
+/// wide and 1.4 tall). OCR's reading is not repeated. Returns (signature,
+/// widest stroke in text heights, letters).
+pub fn rules_signature(visible: &Mat, b: &[f64; 4], h: f64) -> Result<(bool, f64, usize)> {
+    let (w, hh) = (visible.cols(), visible.rows());
+    let x0 = (util::round_even(b[0]) as i32).clamp(0, w);
+    let y0 = (util::round_even(b[1]) as i32).clamp(0, hh);
+    let x1 = (util::round_even(b[2]) as i32).clamp(0, w);
+    let y1 = (util::round_even(b[3]) as i32).clamp(0, hh);
+    if x1 <= x0 || y1 <= y0 {
+        return Ok((false, 0.0, 0));
+    }
+    let sub = Mat::roi(visible, Rect::new(x0, y0, x1 - x0, y1 - y0))?.try_clone()?;
+    let sub = util::morph(&sub, imgproc::MORPH_OPEN, &util::ones_kernel(2, 2)?)?;
+    if core::count_non_zero(&sub)? == 0 {
+        return Ok((false, 0.0, 0));
+    }
+    let (lab, st, _) = util::components(&sub)?;
+    let labv = util::labels_vec(&lab)?;
+    let sw = sub.cols() as usize;
+    let min_px = 20.0 * (h / 34.0).powi(2);
+    let (mut stroke, mut letters) = (0i32, 0usize);
+    for (j, s) in st.iter().enumerate().skip(1) {
+        let [x, y, cw, ch, a] = *s;
+        if (a as f64) < min_px {
+            continue;
+        }
+        if cw as f64 <= 1.0 * h && ch as f64 <= 1.4 * h {
+            letters += 1;
+        }
+        if cw <= stroke {
+            continue;
+        }
+        let mut pts: opencv::core::Vector<core::Point2f> = opencv::core::Vector::new();
+        for yy in y..y + ch {
+            for xx in x..x + cw {
+                if labv[yy as usize * sw + xx as usize] == j as i32 {
+                    pts.push(core::Point2f::new(xx as f32, yy as f32));
+                }
+            }
+        }
+        if pts.len() >= 10 {
+            let r = opencv::geometry::min_area_rect(&pts)?;
+            let (ra, rb) = (r.size.width as f64, r.size.height as f64);
+            if ra.min(rb) <= 0.25 * h && ra.max(rb) >= 2.0 * h {
+                continue;
+            }
+        }
+        stroke = cw;
+    }
+    Ok((stroke as f64 >= 1.4 * h && letters < 8, round_n(stroke as f64 / h, 2), letters))
+}
+
+/// The comments' text height on a page (px) and the template's comments
+/// area there (x0, y0, x1, y1), as the alignment `hm` (template -> page)
+/// places them; Form 34A's text height at 1:1 without a template.
+pub fn comments_geometry(t: Option<&crate::templates::Template>, hm: Option<&[[f64; 3]; 3]>) -> (f64, Option<[f64; 4]>) {
+    let th = t.and_then(|t| t.text_h).unwrap_or(TEXT_H);
+    let Some(m) = hm else { return (th, None) };
+    let det = (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / (m[2][2] * m[2][2]);
+    let scale = det.abs().sqrt();
+    let area = t.and_then(|t| t.free_text.iter().find(|(n, _)| n == "comments")).map(|(_, r)| {
+        let pts = [[r[0], r[1]], [r[0] + r[2], r[1]], [r[0], r[1] + r[3]], [r[0] + r[2], r[1] + r[3]]];
+        let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for [x, y] in pts {
+            let z = m[2][0] * x + m[2][1] * y + m[2][2];
+            let (px, py) = ((m[0][0] * x + m[0][1] * y + m[0][2]) / z, (m[1][0] * x + m[1][1] * y + m[1][2]) / z);
+            b = [b[0].min(px), b[1].min(py), b[2].max(px), b[3].max(py)];
+        }
+        b
+    });
+    (th * if scale > 0.0 { scale } else { 1.0 }, area)
+}
+
+/// The comments box's two readings of a signature box with writing
+/// showing: the model's (not the comments' writing) and the rules'.
+pub fn comments_readings(b: &NnBox, boxes: &[NnBox], area: Option<&[f64; 4]>, visible: &Mat, text_h: f64) -> Result<(bool, bool)> {
+    let model = !comment_writing(b, boxes, area);
+    let rules = rules_signature(visible, &b.rect, text_h)?.0;
+    Ok((model, rules))
 }
 
 /// Is what shows in `b` a possible leak by the leak check's reading: a
@@ -810,8 +913,15 @@ pub enum Decision {
     ResultsRegion,
     /// at least half inside a stamp: the stamp rule decides what is hidden there
     Stamp,
-    /// the comments' writing (`comment_writing`)
+    /// in the comments box, neither the model nor the rules take it for a
+    /// signature: the comments' writing, which stays readable
     CommentWriting,
+    /// in the comments box, the model and the rules both take it for a
+    /// signature: added, as a signature anywhere else is
+    CommentsSignature,
+    /// in the comments box, only one of them takes it for a signature: not
+    /// added (comment text stays readable); flagged in the round's report
+    CommentsOneReading,
     /// the leak check reads nothing the rules would hide in it
     NoWriting,
     /// added: the student finds a field the teacher left visible
@@ -825,6 +935,8 @@ impl Decision {
             Decision::ResultsRegion => "results region",
             Decision::Stamp => "stamp",
             Decision::CommentWriting => "comments' writing",
+            Decision::CommentsSignature => "added: a signature in the comments (model and rules)",
+            Decision::CommentsOneReading => "comments: one reading only",
             Decision::NoWriting => "no writing by the leak check",
             Decision::Added => "added",
         }
@@ -834,8 +946,19 @@ impl Decision {
 /// Stage B on one page the teacher would publish: which of the student's
 /// field boxes (`boxes`: every class, at its threshold, on the page as
 /// stored) are added as masks, each with why the others aren't. `blocks`,
-/// `protected`: the teacher's; `visible`: computed on first need.
-pub fn second_opinion(boxes: &[NnBox], blocks: &Grid, protected: &[Value], rows: i32, cols: i32, mut visible: impl FnMut() -> Result<Mat>) -> Result<Vec<(NnBox, Decision)>> {
+/// `protected`: the teacher's; `visible`: computed on first need;
+/// `comments`: the template's comments area on the page and the comments'
+/// text height (`comments_geometry`).
+pub fn second_opinion(
+    boxes: &[NnBox],
+    blocks: &Grid,
+    protected: &[Value],
+    rows: i32,
+    cols: i32,
+    comments: (f64, Option<[f64; 4]>),
+    mut visible: impl FnMut() -> Result<Mat>,
+) -> Result<Vec<(NnBox, Decision)>> {
+    let (text_h, area) = comments;
     let (regions, stamps) = protected_parts(protected);
     let mut out = Vec::new();
     let mut vis: Option<Mat> = None;
@@ -846,14 +969,25 @@ pub fn second_opinion(boxes: &[NnBox], blocks: &Grid, protected: &[Value], rows:
             Decision::ResultsRegion
         } else if in_stamps(&b.rect, &stamps) >= 0.5 {
             Decision::Stamp
-        } else if comment_writing(b, boxes) {
-            Decision::CommentWriting
         } else {
             if vis.is_none() {
                 vis = Some(visible()?);
             }
-            let (px, glyphs) = writing(vis.as_ref().unwrap(), &b.rect)?;
-            if shows(&b.class, px, glyphs, &b.rect) { Decision::Added } else { Decision::NoWriting }
+            let v = vis.as_ref().unwrap();
+            let (px, glyphs) = writing(v, &b.rect)?;
+            if !shows(&b.class, px, glyphs, &b.rect) {
+                Decision::NoWriting
+            } else if in_comments(b, boxes, area.as_ref()) {
+                // the comments box: a signature is masked when the model and
+                // the rules both take it for one; comment text stays readable
+                match comments_readings(b, boxes, area.as_ref(), v, text_h)? {
+                    (true, true) => Decision::CommentsSignature,
+                    (false, false) => Decision::CommentWriting,
+                    _ => Decision::CommentsOneReading,
+                }
+            } else {
+                Decision::Added
+            }
         };
         out.push((b.clone(), d));
     }
@@ -865,7 +999,7 @@ pub fn finds(decided: &[(NnBox, Decision)]) -> (Vec<Found>, Vec<Value>) {
     let mut found = Vec::new();
     let mut rec = Vec::new();
     for (b, d) in decided {
-        if *d == Decision::Added {
+        if *d == Decision::Added || *d == Decision::CommentsSignature {
             found.push(Found { label: b.class.clone(), rect: b.rect });
             rec.push(json!({"label": b.class, "box": b.rect.iter().map(|&v| round_n(v, 1)).collect::<Vec<_>>(), "score": b.score}));
         }
@@ -901,8 +1035,10 @@ pub fn margin(teacher: &Grid, with_b: &Grid) -> (usize, bool, bool) {
 pub fn second_opinion_page(c: &Checked, img: &Mat, p: &crate::pipeline::PageResult, templates: &[crate::templates::Template]) -> Result<(Value, Vec<Found>)> {
     let Some(blocks) = p.blocks.as_ref() else { return Ok((json!({"skipped": "no blocks"}), vec![])) };
     let read = with_nets(c, |n| n.read(img, c, &c.thresholds))?;
-    let reference = templates.iter().find(|t| t.name == p.template).map(|t| &t.image);
-    let decided = second_opinion(&read.boxes, blocks, &p.protected, img.rows(), img.cols(), || visible_writing(img, reference, p.h.as_ref(), blocks))?;
+    let t = templates.iter().find(|t| t.name == p.template);
+    let reference = t.map(|t| &t.image);
+    let comments = comments_geometry(t, p.h.as_ref());
+    let decided = second_opinion(&read.boxes, blocks, &p.protected, img.rows(), img.cols(), comments, || visible_writing(img, reference, p.h.as_ref(), blocks))?;
     let (found, added) = finds(&decided);
     let rec = json!({"m1": read.m1.to_value(), "field_boxes": decided.len(), "decisions": decision_counts(&decided), "added": added});
     Ok((rec, found))
@@ -930,13 +1066,46 @@ pub fn ledger_record(m: &Value) -> Option<Value> {
 
 // --- stage C: the local reviewer -----------------------------------------------------------------
 
+/// What the local review knows of a page beyond its pixels, for the
+/// comments box's policy: the writing showing (`visible_writing` on the
+/// original with the blocks now blacked), the template's comments area and
+/// the comments' text height (`comments_geometry`).
+pub struct ReviewPage {
+    pub visible: Mat,
+    pub comments: (f64, Option<[f64; 4]>),
+}
+
+impl ReviewPage {
+    /// From the page as stored (`original`), the blocks blacked on it now,
+    /// its template and alignment (`templates`, `hm`: template -> page).
+    pub fn new(original: &Mat, blocks: &Grid, template: &str, hm: Option<&[[f64; 3]; 3]>, templates: &[crate::templates::Template]) -> Result<ReviewPage> {
+        let t = templates.iter().find(|t| t.name == template);
+        let visible = visible_writing(original, t.map(|t| &t.image), hm, blocks)?;
+        Ok(ReviewPage { visible, comments: comments_geometry(t, hm) })
+    }
+
+    /// From a published page and its manifest record (a job's review, where
+    /// the original isn't at hand): its writing is the published page's
+    /// dark ink less the template's print and less the blocks the manifest
+    /// says are blacked.
+    pub fn from_manifest(published: &Mat, mp: &Value, templates: &[crate::templates::Template]) -> Result<ReviewPage> {
+        let blocks = crate::proof::unpack(&mp["blocks"])?;
+        let hm: Option<[[f64; 3]; 3]> = serde_json::from_value(mp["alignment"]["H"].clone()).ok();
+        ReviewPage::new(published, &blocks, mp["template"].as_str().unwrap_or(""), hm.as_ref(), templates)
+    }
+}
+
 /// The local review of a *redacted* page (BGR or grey): M2 finds fields on
 /// the page as published (M1 stands it up), at R1's find thresholds; R1
 /// checks each on a crop; a field whose share of leak (signature and
 /// number together) reaches the check threshold is a find, masked as a
-/// review's find is (a signature whole, a number by its rule). Boxes on the
-/// page as stored. Nothing leaves the machine.
-pub fn review(c: &Checked, redacted: &Mat) -> Result<crate::vlm::FindResult> {
+/// review's find is (a signature whole, a number by its rule). In the
+/// comments box (with `page`), a find is kept only when the model (R1, on a
+/// signature box the comments rule doesn't read as the comments' writing)
+/// and the rules (`rules_signature`) both take it for a signature; comment
+/// text stays readable. Boxes on the page as stored. Nothing leaves the
+/// machine.
+pub fn review(c: &Checked, redacted: &Mat, page: Option<&ReviewPage>) -> Result<crate::vlm::FindResult> {
     let (find_th, check_th) = c.review_thresholds();
     with_nets(c, |n| {
         let read = n.read(redacted, c, &find_th)?;
@@ -947,13 +1116,29 @@ pub fn review(c: &Checked, redacted: &Mat) -> Result<crate::vlm::FindResult> {
         let mut spots = Vec::new();
         for ((i, b), p) in fields.iter().zip(&probs) {
             let leak = p[1] + p[2];
-            let kept = leak >= check_th;
+            let mut kept = leak >= check_th;
             // the label masked: a number class's own; a signature R1 reads
             // as a number is masked as both (whole)
             let label = if b.class == "signature" { "signature".to_string() } else { b.class.clone() };
             let page_box = read.boxes[*i].rect;
-            spots.push(json!({"label": label, "box": page_box.iter().map(|&v| round_n(v, 1)).collect::<Vec<_>>(), "find_score": b.score,
-                              "p": [round_n(p[0], 4), round_n(p[1], 4), round_n(p[2], 4)], "kept": kept}));
+            let mut spot = json!({"label": label, "box": page_box.iter().map(|&v| round_n(v, 1)).collect::<Vec<_>>(), "find_score": b.score,
+                                  "p": [round_n(p[0], 4), round_n(p[1], 4), round_n(p[2], 4)], "kept": kept});
+            if let (true, Some(pg)) = (kept, page) {
+                let (text_h, area) = pg.comments;
+                let sb = &read.boxes[*i];
+                if in_comments(sb, &read.boxes, area.as_ref()) {
+                    let (model, rules) = comments_readings(sb, &read.boxes, area.as_ref(), &pg.visible, text_h)?;
+                    kept = model && rules;
+                    spot["kept"] = json!(kept);
+                    spot["comments"] = json!(match (model, rules) {
+                        (true, true) => "both",
+                        (false, false) => "neither",
+                        (true, false) => "model only",
+                        (false, true) => "rules only",
+                    });
+                }
+            }
+            spots.push(spot);
             if kept {
                 found.push(Found { label, rect: page_box.map(|v| v.round()) });
             }
@@ -1079,15 +1264,78 @@ mod tests {
         let comments = nb("comments", [0.0, 100.0, 400.0, 200.0], 0.9);
         let sig = nb("signature", [10.0, 120.0, 90.0, 150.0], 0.35);
         let text = nb("comment_text", [5.0, 118.0, 200.0, 152.0], 0.6);
-        assert!(comment_writing(&sig, &[comments.clone(), sig.clone(), text.clone()]));
+        assert!(comment_writing(&sig, &[comments.clone(), sig.clone(), text.clone()], None));
         // the student reads it as a signature more than as writing: a signature
         let strong = nb("signature", [10.0, 120.0, 90.0, 150.0], 0.8);
-        assert!(!comment_writing(&strong, &[comments.clone(), strong.clone(), text.clone()]));
+        assert!(!comment_writing(&strong, &[comments.clone(), strong.clone(), text.clone()], None));
         // outside the comments box the rule doesn't apply
-        assert!(!comment_writing(&sig, &[sig.clone(), text.clone()]));
+        assert!(!comment_writing(&sig, &[sig.clone(), text.clone()], None));
+        // the template's comments area is the comments box too
+        assert!(comment_writing(&sig, &[sig.clone(), text.clone()], Some(&[0.0, 100.0, 400.0, 200.0])));
         // writing beside it, not over it
         let beside = nb("comment_text", [150.0, 118.0, 300.0, 152.0], 0.9);
-        assert!(!comment_writing(&sig, &[comments, sig.clone(), beside]));
+        assert!(!comment_writing(&sig, &[comments, sig.clone(), beside], None));
+    }
+
+    #[test]
+    fn the_rules_take_a_joined_stroke_for_a_signature_not_capitals_or_a_line() {
+        let h = 34.6;
+        // a loop and a tail, joined: wider than 1.4 text heights
+        let mut sig = util::zeros_u8(60, 220).unwrap();
+        imgproc::ellipse(&mut sig, core::Point::new(70, 30), core::Size::new(45, 12), 0.0, 0.0, 300.0, core::Scalar::all(255.0), 2, imgproc::LINE_8, 0).unwrap();
+        imgproc::line(&mut sig, core::Point::new(110, 30), core::Point::new(170, 22), core::Scalar::all(255.0), 2, imgproc::LINE_8, 0).unwrap();
+        let (ok, stroke, letters) = rules_signature(&sig, &[0.0, 0.0, 220.0, 60.0], h).unwrap();
+        assert!(ok && stroke >= 1.4 && letters == 0, "{ok} {stroke} {letters}");
+        // block capitals, letter by letter
+        let mut caps = util::zeros_u8(60, 320).unwrap();
+        for (i, ch) in "NODISPU".chars().enumerate() {
+            imgproc::put_text(&mut caps, &ch.to_string(), core::Point::new(8 + 42 * i as i32, 45), imgproc::FONT_HERSHEY_SIMPLEX, 1.2, core::Scalar::all(255.0), 2, imgproc::LINE_8, false).unwrap();
+        }
+        assert!(!rules_signature(&caps, &[0.0, 0.0, 320.0, 60.0], h).unwrap().0);
+        // a straight line struck across
+        let mut line = util::zeros_u8(60, 300).unwrap();
+        imgproc::line(&mut line, core::Point::new(5, 30), core::Point::new(290, 33), core::Scalar::all(255.0), 3, imgproc::LINE_8, 0).unwrap();
+        assert!(!rules_signature(&line, &[0.0, 0.0, 300.0, 60.0], h).unwrap().0);
+        assert_eq!(rules_signature(&line, &[0.0, 0.0, 0.0, 0.0], h).unwrap(), (false, 0.0, 0));
+    }
+
+    #[test]
+    fn in_the_comments_box_stage_b_masks_a_signature_both_readings_take() {
+        let g = Grid::new(50, 50);
+        let mut vis = util::zeros_u8(400, 400).unwrap();
+        // a signature's joined stroke at (20..170, 210..235); block capitals at (220..380, 260..300)
+        imgproc::ellipse(&mut vis, core::Point::new(70, 222), core::Size::new(45, 10), 0.0, 0.0, 300.0, core::Scalar::all(255.0), 2, imgproc::LINE_8, 0).unwrap();
+        imgproc::line(&mut vis, core::Point::new(110, 222), core::Point::new(165, 215), core::Scalar::all(255.0), 2, imgproc::LINE_8, 0).unwrap();
+        for (i, ch) in "NOTE".chars().enumerate() {
+            imgproc::put_text(&mut vis, &ch.to_string(), core::Point::new(225 + 38 * i as i32, 292), imgproc::FONT_HERSHEY_SIMPLEX, 1.1, core::Scalar::all(255.0), 2, imgproc::LINE_8, false).unwrap();
+        }
+        let area = Some([0.0, 180.0, 400.0, 320.0]);
+        let sig = nb("signature", [15.0, 200.0, 175.0, 240.0], 0.8);
+        let caps = nb("signature", [215.0, 255.0, 385.0, 305.0], 0.8);
+        // the model reads the capitals as the comments' writing; the signature as a signature
+        let text = nb("comment_text", [210.0, 250.0, 390.0, 310.0], 0.9);
+        let d = second_opinion(&[sig.clone(), caps.clone(), text.clone()], &g, &[], 400, 400, (34.6, area), || Ok(vis.clone())).unwrap();
+        let why: Vec<Decision> = d.iter().map(|(_, x)| x.clone()).collect();
+        assert_eq!(why, vec![Decision::CommentsSignature, Decision::CommentWriting]);
+        assert_eq!(finds(&d).0.len(), 1);
+        // one reading only: the model takes the capitals for a signature, the rules don't
+        let d = second_opinion(&[caps.clone()], &g, &[], 400, 400, (34.6, area), || Ok(vis.clone())).unwrap();
+        assert_eq!(d[0].1, Decision::CommentsOneReading);
+        assert!(finds(&d).0.is_empty());
+        // the rules take it for one, the model reads it as writing
+        let over = nb("comment_text", [10.0, 195.0, 180.0, 245.0], 0.95);
+        let d = second_opinion(&[sig.clone(), over], &g, &[], 400, 400, (34.6, area), || Ok(vis.clone())).unwrap();
+        assert_eq!(d[0].1, Decision::CommentsOneReading);
+        // outside the comments box: added as before
+        let d = second_opinion(&[sig], &g, &[], 400, 400, (34.6, None), || Ok(vis.clone())).unwrap();
+        assert_eq!(d[0].1, Decision::Added);
+    }
+
+    #[test]
+    fn the_comments_geometry_follows_the_alignment() {
+        let hm = [[2.0, 0.0, 10.0], [0.0, 2.0, 20.0], [0.0, 0.0, 1.0]];
+        assert_eq!(comments_geometry(None, Some(&hm)), (2.0 * TEXT_H, None));
+        assert_eq!(comments_geometry(None, None), (TEXT_H, None));
     }
 
     #[test]
@@ -1114,7 +1362,7 @@ mod tests {
             nb("signature", [200.0, 200.0, 260.0, 230.0], 0.9), // over nothing
             nb("name", [15.0, 195.0, 75.0, 235.0], 0.9),       // not a field
         ];
-        let d = second_opinion(&boxes, &g, &protected, 400, 400, || Ok(vis.clone())).unwrap();
+        let d = second_opinion(&boxes, &g, &protected, 400, 400, (TEXT_H, None), || Ok(vis.clone())).unwrap();
         let why: Vec<Decision> = d.iter().map(|(_, x)| x.clone()).collect();
         assert_eq!(why, vec![Decision::Masked, Decision::ResultsRegion, Decision::Stamp, Decision::Added, Decision::NoWriting]);
         let (found, rec) = finds(&d);

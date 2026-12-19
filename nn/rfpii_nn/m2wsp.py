@@ -61,7 +61,8 @@ FAULTS = {
     "comments_signature": {
         "words": ("The student boxes writing as a signature where the teacher masked nothing and no rule settles it "
                   "(kind-1 disagreements, flagged). Nearly all of them are in the Form 34A comments box, whose writing "
-                  "stays readable by policy: the student reads comment writing as a signature. The goal: the student "
+                  "stays readable by policy (a signature there is masked only where the rules take it for one too): the "
+                  "student reads comment writing as a signature. The goal: the student "
                   "no longer boxes these as signatures (or reads them as the comments' writing: its comment_text box "
                   "covers the signature box and scores higher), while every field the student and the teacher agree "
                   "on is kept, and no new field box appears."),

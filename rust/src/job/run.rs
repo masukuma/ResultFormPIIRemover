@@ -359,7 +359,10 @@ impl Job {
             let (w, h) = (opencv::prelude::MatTraitConst::cols(&v.image), opencv::prelude::MatTraitConst::rows(&v.image));
             let area = view::region_rect(Region::Declaration, &m["pages"][k - 1], &self.templates, w, h);
             let at = u.page.unwrap_or(k);
-            let found: Vec<(String, Option<[f64; 4]>, Value)> = match crate::nn::review(c, &v.image) {
+            // the comments box's policy reads the writing showing on the
+            // published page (the manifest's blocks, template and alignment)
+            let pg = crate::nn::ReviewPage::from_manifest(&v.image, &m["pages"][k - 1], &self.templates).ok();
+            let found: Vec<(String, Option<[f64; 4]>, Value)> = match crate::nn::review(c, &v.image, pg.as_ref()) {
                 Ok(r) => {
                     self.journal.write(phase, "tool", json!({"tool": "local review", "args": {"document": u.name(), "page": at}, "area": area, "reply": r.record}))?;
                     r.found.iter().filter(|f| crate::nn::centre_in(&f.rect, area)).map(|f| (f.label.clone(), Some(v.to_page(f.rect)), json!("local reviewer"))).collect()

@@ -54,7 +54,7 @@ import numpy as np
 from . import models, pre
 from .cache import teacher_turn
 from .dataset import Dataset
-from .disagree import NOTHING, Page, manifests_by_source, references, teacher_fields
+from .disagree import NOTHING, Page, comment_writing, in_comments, manifests_by_source, references, rules_signature, teacher_fields
 
 R1_CLASSES = ["ok", "leak_signature", "leak_number"]
 LABEL = {"masked_ok": 0, "leak_signature": 1, "leak_number": 2}
@@ -183,6 +183,17 @@ def plant(grid, ink, fields, rng):
         else:
             g = before
     return g, planted
+
+
+def visible_writing(page, grid):
+    """The writing showing on a page with `grid` blacked: its writing on the
+    original (dark ink less the template's print) less those blocks."""
+    ink = page.pen(visible=False)
+    g = np.kron(grid, np.ones((8, 8), bool))
+    gg = np.zeros_like(ink)
+    hh, ww = min(g.shape[0], ink.shape[0]), min(g.shape[1], ink.shape[1])
+    gg[:hh, :ww] = g[:hh, :ww]
+    return ink & ~gg
 
 
 class RealPage:
@@ -498,41 +509,81 @@ class Reviewer:
         self.find = find_thresholds or find_thresholds_of(self.thresholds)
         self.check = meta["check_threshold"] if check_threshold is None else check_threshold
 
-    def read(self, rgb, thresholds):
-        """M1, then M2's field boxes at `thresholds` on the page stood up:
-        (M1's answer, the page stood up, its field boxes)."""
+    def read(self, rgb, thresholds, every=False):
+        """M1, then M2's field boxes (`every`: boxes of every class) at
+        `thresholds` on the page stood up: (M1's answer, the page stood up,
+        its boxes)."""
         o1 = self.m1.run(None, {"image": pre.m1_input(rgb)})
         a1 = models.m1_answer(o1[0][0], o1[1][0], o1[2][0])
         up = pre.turn_upright(rgb, a1["turn"])
         x2, scale = pre.m2_input(up, self.side)
         hm, ltrb = self.m2.run(None, {"image": x2})
         uh, uw = up.shape[:2]
-        boxes = [b for b in models.decode(hm[0], ltrb[0], thresholds[: hm.shape[1]], scale=scale, size=(uw, uh)) if b["class"] in FIELDS]
+        boxes = [b for b in models.decode(hm[0], ltrb[0], thresholds[: hm.shape[1]], scale=scale, size=(uw, uh)) if every or b["class"] in FIELDS]
         return a1, up, boxes
 
-    def second_opinion(self, rgb):
+    def second_opinion(self, rgb, page=None, grid=None):
         """Stage B's input: M2's field boxes at its own thresholds on the
-        page as it came (before any mask), on the page as stored."""
-        a1, up, boxes = self.read(rgb, self.thresholds)
+        page as it came (before any mask), on the page as stored. With the
+        page and its blacked blocks, a signature box in the comments box is
+        kept only when the model and the rules both take it for one (as
+        `nn::second_opinion` adds it)."""
+        a1, up, every = self.read(rgb, self.thresholds, every=True)
         uh, uw = up.shape[:2]
-        return pre.boxes_upright([b["box"] for b in boxes], uw, uh, (360 - a1["turn"]) % 360) if a1["turn"] else [b["box"] for b in boxes]
+        back = pre.boxes_upright([b["box"] for b in every], uw, uh, (360 - a1["turn"]) % 360) if a1["turn"] else [b["box"] for b in every]
+        stored = [dict(b, box=list(nb)) for b, nb in zip(every, back)]
+        area = page.comments_area() if page is not None else None
+        visible = visible_writing(page, grid) if page is not None else None
+        out = []
+        for b in stored:
+            if b["class"] not in FIELDS:
+                continue
+            if page is not None and in_comments(b, stored, area):
+                x0, y0, x1, y1 = (int(round(v)) for v in b["box"])
+                x0, y0 = max(0, x0), max(0, y0)
+                if comment_writing(b, stored, area) or not rules_signature(visible[y0:max(y0, y1), x0:max(x0, x1)], page.text_height())[0]:
+                    continue
+            out.append(b["box"])
+        return out
 
-    def review(self, rgb):
+    def review(self, rgb, page=None, grid=None):
         """Find, then check, on a redacted page (RGB as stored): every field
         M2 finds at the find thresholds, with R1's probabilities, on the
-        page as stored; and M1's answer."""
-        a1, up, boxes = self.read(rgb, self.find)
+        page as stored; and M1's answer. With the page's `Page` and the
+        blocks blacked on it (`grid`), the comments box's policy applies
+        (the owner's decision): a find there is kept only when the model
+        (R1's leak, on a signature box the comments rule doesn't read as the
+        comments' writing) and the rules (`rules_signature`, on the writing
+        showing) both take it for a signature (`nn::review` in Rust)."""
+        a1, up, every = self.read(rgb, self.find, every=True)
         uh, uw = up.shape[:2]
+        back_all = pre.boxes_upright([b["box"] for b in every], uw, uh, (360 - a1["turn"]) % 360) if a1["turn"] else [b["box"] for b in every]
+        stored = [dict(b, box=list(nb)) for b, nb in zip(every, back_all)]
+        idx = [i for i, b in enumerate(every) if b["class"] in FIELDS]
+        boxes = [every[i] for i in idx]
         if boxes:
             z = np.concatenate([self.r1.run(None, {"crops": pre.r1_input(up, [b["box"] for b in boxes[i:i + 32]])})[0] for i in range(0, len(boxes), 32)])
             p = models.softmax(z)
         else:
             p = np.zeros((0, 3))
-        back = pre.boxes_upright([b["box"] for b in boxes], uw, uh, (360 - a1["turn"]) % 360) if a1["turn"] else [b["box"] for b in boxes]
+        area, visible = None, None
+        if page is not None:
+            area = page.comments_area()
         out = []
-        for b, q, nb in zip(boxes, p, back):
-            out.append({"class": b["class"], "box": [round(float(v), 1) for v in nb], "find_score": b["score"],
-                        "p": [round(float(v), 4) for v in q], "kept": bool(q[1] + q[2] >= self.check)})
+        for i, b, q in zip(idx, boxes, p):
+            sb = stored[i]
+            o = {"class": b["class"], "box": [round(float(v), 1) for v in sb["box"]], "find_score": b["score"],
+                 "p": [round(float(v), 4) for v in q], "kept": bool(q[1] + q[2] >= self.check)}
+            if o["kept"] and page is not None and in_comments(sb, stored, area):
+                if visible is None:
+                    visible = visible_writing(page, grid)
+                x0, y0, x1, y1 = (int(round(v)) for v in sb["box"])
+                x0, y0 = max(0, x0), max(0, y0)
+                model = not comment_writing(sb, stored, area)
+                rules = rules_signature(visible[y0:max(y0, y1), x0:max(x0, x1)], page.text_height())[0]
+                o["comments"] = "both" if model and rules else "neither" if not (model or rules) else "model only" if model else "rules only"
+                o["kept"] = bool(model and rules)
+            out.append(o)
         return a1, out
 
 
@@ -549,7 +600,8 @@ def measure(rv, synthetic, teacher, mans, refs, exclusion, splits, max_real=None
                          "finds": 0, "finds_on_masked_ok": 0, "pages_with_false_finds": 0, "fields_labelled": 0},
            "real": {"pages": 0, "pages_planted": 0, "leaks": 0, "found": 0, "found_by_find_step": 0, "found_by_stage_b": 0, "by_how": {}, "by_class": {},
                     "clean_pages": 0, "clean_finds": 0, "clean_pages_with_finds": 0, "planted_page_false_finds": 0,
-                    "student_fields_checked": 0}, "seconds": {}}
+                    "student_fields_checked": 0, "held_back_by_comments_policy": 0, "clean_comments_held_back": 0,
+                    "clean_comments_masked": 0}, "seconds": {}}
 
     def tally(d, key, sub, hit):
         e = d.setdefault(key, {}).setdefault(sub, {"leaks": 0, "found": 0})
@@ -604,8 +656,10 @@ def measure(rv, synthetic, teacher, mans, refs, exclusion, splits, max_real=None
             grid, planted = plant(rp.page.grid, ink, fields, prng)
             # the page as published: every find is a false find, unless
             # the teacher missed something (the disagreement report's kind 1)
-            _, out = rv.review(blacked(rgb, rp.page.grid))
+            _, out = rv.review(blacked(rgb, rp.page.grid), rp.page, rp.page.grid)
             kept = [o for o in out if o["kept"]]
+            r["clean_comments_held_back"] += sum(1 for o in out if o.get("comments") and not o["kept"])
+            r["clean_comments_masked"] += sum(1 for o in out if o.get("comments") == "both")
             r["clean_pages"] += 1
             r["student_fields_checked"] += len(out)
             r["clean_finds"] += len(kept)
@@ -616,10 +670,11 @@ def measure(rv, synthetic, teacher, mans, refs, exclusion, splits, max_real=None
             # stage B, the second opinion, on the page as it came: M2's
             # field boxes at its own thresholds, masked where writing shows
             # (a planted leak shows writing by construction)
-            second = rv.second_opinion(rgb)
-            _, out = rv.review(blacked(rgb, grid))
+            second = rv.second_opinion(rgb, rp.page, grid)
+            _, out = rv.review(blacked(rgb, grid), rp.page, grid)
             finds = [o["box"] for o in out if o["kept"]]
             boxes = [o["box"] for o in out]
+            held_back = [o["box"] for o in out if o.get("comments") and not o["kept"]]
             pboxes = []
             for k, how in planted:
                 b = fields[k]
@@ -629,6 +684,7 @@ def measure(rv, synthetic, teacher, mans, refs, exclusion, splits, max_real=None
                 r["found"] += 1 if hit else 0
                 r["found_by_find_step"] += 1 if found(b["box"], boxes) else 0
                 r["found_by_stage_b"] += 1 if found(b["box"], second) else 0
+                r["held_back_by_comments_policy"] += 1 if not hit and found(b["box"], held_back) else 0
                 tally(r, "by_how", how, hit)
                 tally(r, "by_class", b["class"], hit)
             r["planted_page_false_finds"] += sum(1 for f in finds if not any(iou(p, f) >= MATCH or covers(f, p) >= 0.5 for p in pboxes))
