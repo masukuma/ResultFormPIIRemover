@@ -101,6 +101,8 @@ def add_ink(reg, ink_dir, version, stage, rnd, where, real_forms=True):
             "versions": r["versions"], "params": r["params"], "data": data,
             "card": card_name(key, version),
         }
+        if r.get("repair"):
+            entry["repair"] = r["repair"]
         if key == "m3":
             entry["outputs"] = ["paper", "print", "pen", "stamp"]
             entry["input"] = {"tile": 512, "overlap": 64}

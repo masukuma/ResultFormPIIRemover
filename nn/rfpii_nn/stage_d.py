@@ -41,6 +41,7 @@ KINDS = [
     ("still finds PII after", "review_unresolved"),
     ("self-check failed", "self_check"),
     ("read by stage D, which is always reviewed", "no_review"),
+    ("(expected exactly", "document_structure"),
 ]
 LOOKS = ("photo", "turn", "fold", "blur", "faint")
 PAGES_NEEDED = 600  # degraded copies stage D publishes, from constituencies no round trained on
@@ -93,6 +94,12 @@ def raster(shape, polys=(), circles=()):
     for c in circles:
         cv2.circle(m, (int(round(c[0])), int(round(c[1]))), int(round(c[2])), 1, -1)
     return m > 0
+
+
+def iou(a, b):
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - ix
+    return ix / u if u > 0 else 0.0
 
 
 def box_poly(b):
@@ -213,7 +220,7 @@ def degraded(out_path, pairs):
 
 def synthetic(out_path, pairs):
     res = {"pages": 0, "published": 0, "held": 0, "held_by": {}, "not_run": 0, "fields": 0, "fields_recalled": 0,
-           "fields_left_showing_by_class": {}, "pen_px": 0, "pen_px_covered": 0,
+           "fields_left_showing_by_class": {}, "fields_showing_only_on_kept_stamps": 0, "fields_detected": 0, "pen_px": 0, "pen_px_covered": 0,
            "results_region_pages_touched": 0, "results_region_blocks_touched": 0}
     for pair in pairs:
         ds, run = pair.split(":")
@@ -236,6 +243,9 @@ def synthetic(out_path, pairs):
             with open(os.path.join(ds, e["labels"]), encoding="utf-8") as f:
                 lab = json.load(f)
             g = np.kron(sb, np.ones((8, 8), bool))[: pen.shape[0], : pen.shape[1]]
+            circles = [p["circle"] for p in m["pages"][0].get("protected") or [] if p.get("circle")]
+            on_stamps = raster(pen.shape, circles=circles) > 0 if circles else np.zeros_like(pen)
+            placed = [f for f in (((m["pages"][0].get("nn_stage_d") or {}).get("read") or {}).get("fields") or [])]
             for b in lab.get("boxes", []):
                 if b.get("class") not in FIELDS:
                     continue
@@ -247,9 +257,14 @@ def synthetic(out_path, pairs):
                 res["fields"] += 1
                 res["pen_px"] += int(sub.sum())
                 res["pen_px_covered"] += int((sub & g[y0:max(y0, y1), x0:max(x0, x1)]).sum())
+                # M2's detection as section 6.2 counts it: a box of the class at IoU 0.3
+                res["fields_detected"] += 1 if any(f["class"] == b["class"] and iou(f["box"], b["box"]) >= 0.3 for f in placed) else 0
                 px, glyphs = review.writing(pen.astype(np.uint8) > 0, sb, b["box"])
                 if review.shows(b["class"], px, glyphs, b["box"]):
                     res["fields_left_showing_by_class"][b["class"]] = res["fields_left_showing_by_class"].get(b["class"], 0) + 1
+                    # writing that shows only where the stamp rule keeps a stamp clear
+                    px2, glyphs2 = review.writing((pen & ~on_stamps).astype(np.uint8) > 0, sb, b["box"])
+                    res["fields_showing_only_on_kept_stamps"] += 0 if review.shows(b["class"], px2, glyphs2, b["box"]) else 1
                 else:
                     res["fields_recalled"] += 1
             regions = [b.get("polygon") or box_poly(b["box"]) for b in lab.get("boxes", []) if b.get("class") == "results_region"]
@@ -259,6 +274,9 @@ def synthetic(out_path, pairs):
                 res["results_region_blocks_touched"] += touched
                 res["results_region_pages_touched"] += 1 if touched else 0
     res["field_recall"] = round(res["fields_recalled"] / res["fields"], 6) if res["fields"] else None
+    res["field_recall_stamps_kept"] = (round((res["fields_recalled"] + res["fields_showing_only_on_kept_stamps"]) / res["fields"], 6)
+                                       if res["fields"] else None)
+    res["detection_recall"] = round(res["fields_detected"] / res["fields"], 6) if res["fields"] else None
     res["pen_px_share_covered"] = round(res["pen_px_covered"] / res["pen_px"], 6) if res["pen_px"] else None
     res["gate"] = {"field_recall_1": res["fields"] > 0 and res["fields_recalled"] == res["fields"]}
     res["gate"]["passes"] = res["gate"]["field_recall_1"] and res["results_region_pages_touched"] == 0
