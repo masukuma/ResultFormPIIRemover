@@ -160,11 +160,13 @@ impl HeldRead {
     }
 }
 
-/// How far around a field M3 reads, and a signature's ink may reach: half
-/// its height each way, at least 8 px.
+/// How far around a field M3 reads, and a signature's ink may reach: the
+/// box grown by its height left and right (a signature runs on past the
+/// box M2 draws) and by half its height above and below, at least 8 px.
 fn around(b: &[f64; 4]) -> [f64; 4] {
-    let g = (0.5 * (b[3] - b[1])).max(8.0);
-    [b[0] - g, b[1] - g, b[2] + g, b[3] + g]
+    let h = b[3] - b[1];
+    let (gx, gy) = (h.max(8.0), (0.5 * h).max(8.0));
+    [b[0] - gx, b[1] - gy, b[2] + gx, b[3] + gy]
 }
 
 fn clip(b: &[f64; 4], w: usize, h: usize) -> [i32; 4] {
@@ -192,7 +194,10 @@ pub fn signature_extent(mask: &Mat, b: &[f64; 4]) -> Result<[f64; 4]> {
     for s in st.iter().skip(1) {
         let [cx, cy, cw, ch, _] = *s;
         let r = [(x0 + cx) as f64, (y0 + cy) as f64, (x0 + cx + cw) as f64, (y0 + cy + ch) as f64];
-        let touches = r[0] <= b[2] + 2.0 && r[2] >= b[0] - 2.0 && r[1] <= b[3] + 2.0 && r[3] >= b[1] - 2.0;
+        // touching the box, or within a tenth of its height (a stroke
+        // the pen lifted from)
+        let t = (0.1 * (b[3] - b[1])).max(2.0);
+        let touches = r[0] <= b[2] + t && r[2] >= b[0] - t && r[1] <= b[3] + t && r[3] >= b[1] - t;
         if touches {
             e = [e[0].min(r[0]), e[1].min(r[1]), e[2].max(r[2]), e[3].max(r[3])];
         }
@@ -566,10 +571,19 @@ mod tests {
         let e = signature_extent(&m, &[90.0, 90.0, 150.0, 110.0]).unwrap();
         assert!(e[2] >= 155.0 && e[2] < 159.0, "{:?}", e);
         assert_eq!((e[0], e[1], e[3]), (90.0, 90.0, 110.0));
-        // ink that runs on is followed as far as `around` reads: half the
-        // box's height past it (10 px here)
+        // ink that runs on is followed as far as `around` reads: the box's
+        // height past it (20 px here)
         imgproc_line(&mut m, (100, 100), (190, 100));
-        assert_eq!(signature_extent(&m, &[90.0, 90.0, 150.0, 110.0]).unwrap()[2], 160.0);
+        assert_eq!(signature_extent(&m, &[90.0, 90.0, 150.0, 110.0]).unwrap()[2], 170.0);
+        // a stroke lifted 2 px off the box is joined to it
+        let mut m = util::zeros_u8(200, 300).unwrap();
+        imgproc_line(&mut m, (153, 100), (165, 100));
+        let e = signature_extent(&m, &[90.0, 90.0, 150.0, 110.0]).unwrap()[2];
+        assert!((165.0..168.0).contains(&e), "{e}");
+        // and one lifted 6 px off it is not
+        let mut m = util::zeros_u8(200, 300).unwrap();
+        imgproc_line(&mut m, (157, 100), (165, 100));
+        assert_eq!(signature_extent(&m, &[90.0, 90.0, 150.0, 110.0]).unwrap()[2], 150.0);
     }
 
     fn imgproc_line(m: &mut Mat, a: (i32, i32), b: (i32, i32)) {
