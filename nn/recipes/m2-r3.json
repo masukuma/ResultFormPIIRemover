@@ -1,0 +1,37 @@
+{
+ "model": "M2",
+ "about": "Round 3 (student S_3): M2 at 1,280 px, started from round 2's version S_2 (and, as a control, from S_1 without the repair: S_3n), trained on round 2's pages and synthetic held-like pages (photographed, turned, folded, faint: stage D's pages) for as many steps at the same rate: the second training round after the repair (\u00a75, \u00a713) and the round stage D reads with",
+ "seed": 30333,
+ "threads": 4,
+ "side": 1280,
+ "canvas": [
+  1280,
+  960
+ ],
+ "widths": [
+  16,
+  32,
+  48,
+  96,
+  128
+ ],
+ "blocks": [
+  0,
+  0,
+  1,
+  2,
+  2
+ ],
+ "fpn": 32,
+ "head": 32,
+ "batch": 8,
+ "minutes": 80,
+ "lr": 0.0008,
+ "weight_decay": 0.0005,
+ "warmup": 100,
+ "box_weight": 5.0,
+ "iou": 0.3,
+ "max_val": 400,
+ "classes": 10,
+ "steps": 1500
+}

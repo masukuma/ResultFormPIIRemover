@@ -372,7 +372,7 @@ def match(tb, sb, same_class=True):
 def compare_page(line, labels, page, thresholds):
     """Every disagreement on one published page, settled or flagged."""
     out = []
-    agree = {"fields_matched": 0}
+    agree = {"fields_matched": 0, "stage_b_agreed_signatures": 0}
 
     def add(kind, sub, settled, rule, **kw):
         d = {"kind": kind, "type": sub, "settled": bool(settled), "rule": rule}
@@ -518,18 +518,45 @@ def compare_page(line, labels, page, thresholds):
     # stage B adds the student's kind-1 boxes as masks: the flagged ones
     # outside the comments box and the comments' signatures both readings
     # take for one; the blocks they would black at most (each box whole),
-    # against §0's margin
-    extra = set()
+    # against §0's margin. A whole signature the model and the rules both
+    # take for one (DESIGN.md's shape test, as in the comments box) doesn't
+    # count toward the margin (the owner's decision of 19 December 2026);
+    # every other addition does
+    extra, exempt = set(), set()
     for d in out:
         if d["kind"] == 1 and d["type"] in ("possible_leak", "comments_signature"):
             b = d["student_box"]
             c0, c1 = int(b[0] // BLOCK), int(-(-b[2] // BLOCK))
             r0, r1 = int(b[1] // BLOCK), int(-(-b[3] // BLOCK))
-            extra |= {(r, c) for r in range(r0, r1) for c in range(c0, c1)}
+            blocks = {(r, c) for r in range(r0, r1) for c in range(c0, c1)}
+            if agreed_signature(d, page):
+                exempt |= blocks
+                agree["stage_b_agreed_signatures"] += 1
+            else:
+                extra |= blocks
+    every = (extra | exempt) - tb
     extra -= tb
+    extra -= exempt
+    agree["stage_b_extra_blocks_all"] = len(every)
+    agree["pages_over_margin_all"] = 1 if every and len(every) > MARGIN * max(len(tb), 1) else 0
     agree["stage_b_extra_blocks"] = len(extra)
     agree["pages_over_margin"] = 1 if extra and len(extra) > MARGIN * max(len(tb), 1) else 0
     return out, agree
+
+
+def agreed_signature(d, page):
+    """Is a kind-1 disagreement stage B adds a whole signature the model
+    and the rules both take for one? In the comments box both readings were
+    asked already (`comments_signature`); elsewhere the model's box is a
+    signature and the rules' shape test (`Page.rules_signature`) is asked
+    of the writing showing in it."""
+    if d["type"] == "comments_signature":
+        return True
+    if d["type"] != "possible_leak" or d.get("cls") != "signature":
+        return False
+    sig, stroke, letters = page.rules_signature(d["student_box"])
+    d["rules_signature"], d["stroke_text_heights"], d["letters"] = sig, stroke, letters
+    return bool(sig)
 
 
 RISK = {1: 0, 2: 1, 3: 2, 4: 3}
@@ -688,9 +715,10 @@ def run(shadow, datasets, manifest_dirs, templates, run_dir, out_dir, trained=No
         group = "trained" if line["id"] in trained else ("held_out_constituency" if line.get("split") in ("val", "test") else "not_trained")
         g = by_group.setdefault(group, {"pages": 0, "kinds": {}, "flagged": {}, "teacher_fields": 0, "student_fields": 0, "fields_matched": 0,
                                         "teacher_blocks": 0, "teacher_blocks_in_student_fields": 0, "pages_all_blocks_covered": 0,
-                                        "pages_over_margin": 0, "pages_with_kind1_flagged": 0})
+                                        "pages_over_margin": 0, "pages_over_margin_all": 0, "pages_with_kind1_flagged": 0})
         g["pages"] += 1
         g["pages_over_margin"] += ag["pages_over_margin"]
+        g["pages_over_margin_all"] = g.get("pages_over_margin_all", 0) + ag["pages_over_margin_all"]
         g["pages_with_kind1_flagged"] += 1 if any(d["kind"] == 1 and not d["settled"] for d in ds_list) else 0
         for k in ("teacher_fields", "student_fields", "fields_matched", "teacher_blocks", "teacher_blocks_in_student_fields"):
             g[k] += ag[k]
@@ -752,6 +780,9 @@ def summarise(report, tot, agg, held_fields, pages_k1, by_group, thresholds):
                                              "share": round(agg.get("teacher_blocks_in_student_fields", 0) / agg["teacher_blocks"], 4) if agg.get("teacher_blocks") else None},
             "kind1_pages": pages_k1, "held_pages_student_fields": held_fields, "by_group": by_group,
             "stage_b_extra_blocks": agg.get("stage_b_extra_blocks", 0), "pages_over_margin": agg.get("pages_over_margin", 0),
+            "margin_without_signature_exemption": {"stage_b_extra_blocks": agg.get("stage_b_extra_blocks_all", 0),
+                                                   "pages_over_margin": agg.get("pages_over_margin_all", 0),
+                                                   "agreed_signatures_exempt": agg.get("stage_b_agreed_signatures", 0)},
             "comments": {k: agg.get("comments_" + k, 0) for k in ("both", "neither", "model_only", "rules_only")}}
 
 
@@ -769,7 +800,9 @@ def gate(summary, stage, previous=None):
       false find. Flagged kind-1 boxes must be under 0.5% of the student's
       field boxes, and on no page may the blocks stage B would add (the
       flagged boxes outside the comments box and the comments' signatures
-      both readings take for one, each box whole) exceed §0's 5% margin; a
+      both readings take for one, each box whole) exceed §0's 5% margin,
+      a whole signature the model and the rules both take for one not
+      counted (the owner's decision of 19 December 2026); a
       kind-1 box settled against the student by the results-region or
       stamp rule is never masked (the protected-region gate drops it) and
       is reported as collateral;

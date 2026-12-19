@@ -13,8 +13,11 @@ also its input side, classes and thresholds, the version it was trained
 from and any repair (milestone 4). A file already registered under another
 version of the same model (M1 of a repaired version, which is its round's
 own) is not added again. With `--reviewer`, R1 of that run is added too
-(`rfpii_nn.review`: its check threshold and its find thresholds). `check`
-says whether the run's ONNX files are the ones registered.
+(`rfpii_nn.review`: its check threshold and its find thresholds). With
+`--ink RUN` (repeated), M3 or M4 of each run (`rfpii_nn.m3`,
+`rfpii_nn.m4`: its `run.json` and `export-m3.json` or `export-m4.json`) is
+added too (milestone 5). `check` says whether the run's ONNX files are the ones
+registered.
 """
 
 import argparse
@@ -25,8 +28,8 @@ import sys
 
 SCHEMA = "rfpii/nn-registry/1"
 STAGES = ("A", "B", "C", "D", "E")
-CARDS = {"m1": "cards/m1-%s.md", "m2": "cards/m2-%s.md", "r1": "cards/r1-%s.md"}
-NAMES = {"m1": "M1 page classifier", "m2": "M2 field detector", "r1": "R1 leak checker"}
+CARDS = {"m1": "cards/m1-%s.md", "m2": "cards/m2-%s.md", "r1": "cards/r1-%s.md", "m3": "cards/m3-%s.md", "m4": "cards/m4-%s.md"}
+NAMES = {"m1": "M1 page classifier", "m2": "M2 field detector", "r1": "R1 leak checker", "m3": "M3 ink segmenter", "m4": "M4 character slots"}
 
 
 def card_name(key, version):
@@ -62,13 +65,59 @@ def sha256(path):
     return h.hexdigest()
 
 
-def add(registry, run_dir, version, stage, rnd, where, real_forms=True, reviewer=None):
+def ink_where(where, ink_dir):
+    """Where an ink model's weights are kept: the host named in `where`
+    ("host:folder") and the ink run's own folder."""
+    host = where.split(":", 1)[0] if ":" in where else where
+    return "%s:%s" % (host, os.path.abspath(ink_dir).rstrip("/"))
+
+
+def add_ink(reg, ink_dir, version, stage, rnd, where, real_forms=True):
+    """M3 and M4 of a run (milestone 5)."""
+    run = json.load(open(os.path.join(ink_dir, "run.json"), encoding="utf-8"))
+    for key in ("m3", "m4"):
+        ep = os.path.join(ink_dir, "export-%s.json" % key)
+        if key not in run or not os.path.exists(ep):
+            continue
+        r = run[key]
+        e = json.load(open(ep, encoding="utf-8"))
+        path = os.path.join(ink_dir, e["onnx"])
+        sha = sha256(path)
+        if sha != e["sha256"]:
+            raise ValueError("%s changed since it was exported" % path)
+        parity = {"max_abs_diff": e["max_abs_diff"]}
+        if key == "m3":
+            parity["same_marks_per_million"] = e["same_marks_per_million"]
+            data = {"tiles": r["tiles"], "by_source": r["tiles_by_source"]}
+        else:
+            parity["same_slots"] = e["same_slots"]
+            data = {"strips": r["strips"]}
+        data.update({"data_list_sha256": r["data_list_sha256"], "real_forms": real_forms})
+        entry = {
+            "model": key.upper(), "name": NAMES[key], "version": version, "stage": stage, "round": rnd,
+            "onnx": {"file": e["onnx"], "sha256": sha, "bytes": os.path.getsize(path), "opset": e["opset"], "parity": parity},
+            "kept_at": "%s/%s" % (ink_where(where, ink_dir), e["onnx"]),
+            "created": r["finished"], "recipe": "nn/recipes/%s.json" % key, "seed": r["recipe"].get("seed"), "commit": r["commit"],
+            "versions": r["versions"], "params": r["params"], "data": data,
+            "card": card_name(key, version),
+        }
+        if key == "m3":
+            entry["outputs"] = ["paper", "print", "pen", "stamp"]
+            entry["input"] = {"tile": 512, "overlap": 64}
+        else:
+            entry["outputs"] = ["inside", "cut"]
+            entry["input"] = {"strip_height": 48, "max_width": 640}
+        put(reg, entry)
+
+
+def add(registry, run_dir, version, stage, rnd, where, real_forms=True, reviewer=None, ink=None):
     if stage not in STAGES:
         raise ValueError("stage %r" % stage)
     from .models import CLASSES
     reg = load(registry)
     run = json.load(open(os.path.join(run_dir, "run.json"), encoding="utf-8"))
-    exp = json.load(open(os.path.join(run_dir, "export.json"), encoding="utf-8"))
+    ep = os.path.join(run_dir, "export.json")
+    exp = json.load(open(ep, encoding="utf-8")) if os.path.exists(ep) else {}
     for key in ("m1", "m2"):
         if key not in run or key not in exp:
             continue
@@ -122,6 +171,8 @@ def add(registry, run_dir, version, stage, rnd, where, real_forms=True, reviewer
             "card": card_name("r1", version),
         }
         put(reg, entry)
+    for d in ink or []:
+        add_ink(reg, d, version, stage, rnd, where, real_forms)
     reg["models"].sort(key=lambda m: (m["model"], m["round"], m["version"]))
     with open(registry, "w", encoding="utf-8") as f:
         json.dump(reg, f, indent=1)
@@ -149,13 +200,14 @@ def main(argv=None):
     a.add_argument("--round", type=int, default=0)
     a.add_argument("--where", required=True, help="where the weights are kept (host and folder)")
     a.add_argument("--reviewer", help="a run of rfpii_nn.review with r1.onnx: R1 is added with the version")
+    a.add_argument("--ink", action="append", default=[], help="a run of rfpii_nn.m3 or rfpii_nn.m4 (m3.onnx, m4.onnx): its model is added with the version; repeat for both")
     a.add_argument("--registry", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "registry.json"))
     c = sub.add_parser("check")
     c.add_argument("--run", required=True)
     c.add_argument("--registry", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "registry.json"))
     args = ap.parse_args(argv)
     if args.cmd == "add":
-        r = add(args.registry, args.run, args.version, args.stage, args.round, args.where, reviewer=args.reviewer)
+        r = add(args.registry, args.run, args.version, args.stage, args.round, args.where, reviewer=args.reviewer, ink=args.ink)
         print(json.dumps([{k: m[k] for k in ("model", "version", "stage")} | {"sha256": m["onnx"]["sha256"]} for m in r["models"]]))
     else:
         print(json.dumps(check(args.registry, args.run)))
