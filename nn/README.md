@@ -13,7 +13,11 @@ the first disagreement report
 ([below](#milestone-3-m1-and-m2-stage-a)). And milestone 4: rounds 1 and 2,
 the networks in `rfpii` itself (stage B's second opinion, stage C's local
 reviewer R1) and a repair of M2's head each round
-([below](#milestone-4-rounds-to-stage-b-and-c-the-local-reviewer)).
+([below](#milestone-4-rounds-to-stage-b-and-c-the-local-reviewer)). And
+milestone 5: M3, M4 and stage D
+([below](#milestone-5-m3-m4-and-stage-d-held-pages-read-locally)); and
+milestone 6: stage E, round 4, shortcut tests and the weight reading
+([below](#milestone-6-stage-e-the-networks-as-primary-reader-and-round-4)).
 
 What is here:
 
@@ -910,6 +914,82 @@ pen ink of its own (M3's) still showing fails it, except on a stamp the
 stamp rule keeps clear (the pipeline's signature check leaves that ink out
 too). The review's finds are masked as on any page. A page stage D reads is
 not tried with the templates again on each review round.
+
+## Milestone 6: stage E (the networks as primary reader) and round 4
+
+NEURAL.md §11.6: stage E, where the networks read every page and the
+templates become a check against them; round 4 (M1, M2, M3 and M4 again,
+with one county kept out of M1's and M2's training, real pen labels for M3
+under the teacher's signature masks); shortcut tests and the reading of
+the networks' programmable parts every round; stage E's gate; and the
+owner's stamp rule (19 December 2026: a stamp counts against D and E only
+where neither M2 nor the stage's own stamp finder places it). What it
+reached is in NEURAL.md §12 ("Milestone 6").
+
+| | |
+|---|---|
+| `rfpii redact --nn-stage-e DIR [--nn-stage-e-misses union\|hold]` | stage E: M1, M2, M3 and M4 read every page and it is masked from what they read (stage D's `mask_held` path, its gates); the templates and OCR read the page too, as a check: a block they black and the networks don't is a flagged miss (kind 2: a field the networks missed; kind 4: a mask the networks cut short), masked too (`union`, the default) or the page held (`hold`); where the templates can't read the page the networks alone decide, as at D, and the page is always reviewed. Off by default; refused below E unless `--nn-unpromoted`; the manifest records the read and the check (`nn_stage_e`: `read`, `check`), the ledger the models and the policy |
+| job file `networks: {models: DIR, primary: true, misses: union}` | the same in `rfpii job`: every redact call reads with stage E; each page the networks alone decided is reviewed by the job (the cloud review, unless the local reviewer is at C: `local_review: true`) |
+| `rfpii verify --rerun`, `--reinfer DIR` | as at D: `--rerun` replays stage E's recorded read and the templates' pass from the manifest's seed; `--reinfer` runs the recorded models again |
+| `rfpii verify` without `--original` | a JPEG page's listed blocks are checked in luma (the DCT edit blacks luma blocks; a chroma block only partly masked keeps its colour) |
+| `rfpii dataset stamps DS --out F.jsonl` | the stamps the stage's own stamp finder (`held::stage_stamps`, the rings, as at D and E) finds on each page of a dataset: for the owner's stamp rule on a shadow report |
+| `rfpii_nn/disagree.py --stage-stamps NAME=F.jsonl [--stamp-rule real_misses\|all] [--rescore REPORT] [--held-out-county CODE]` | kind 3 (a stamp M2 misses) counts against D and E only where the stage's stamp finder misses it too (`real_misses`, the default) or always (`all`); `--rescore` applies it to an existing report; `--held-out-county` groups the pages of a county no round trained on |
+| `rfpii_nn/stage_d.py [--pages-needed 5000] ... merge OUT WHAT PART...` | stage E's gate as stage D's (every teacher block black on every page published, no page missed, no results region touched, kind 3 under the stamp rule), plus the networks' own recall before the templates' blocks are added and the flagged misses by kind; `merge` adds the parts of batches scored one at a time |
+| `rfpii_nn/promote.py --stage-e DIR [--stamp-rule R]` | the gate for E: ≥ 5,000 degraded pages, synthetic field recall 1.0, ≥ 199 planted leaks all found, §6.2's targets, no flagged miss of kind 2 or 4, the shortcut tests (`shortcuts.json`), the weight reading (`weights.json`) and a round of live sampling (`live.json`) |
+| `rfpii_nn/live.py OUT [--review local\|cloud]` | a job's round of live sampling (HARNESS.md §8 and §9) as E's gate reads it, from the job's `report.json`, counts only: passes when every group's random sample bounds its leak rate, no pattern is open, the job was not stopped, every `verify` and `verify --rerun` passed and no held page went to a cloud model |
+| `rfpii_nn/shortcuts.py` | each round's shortcut tests: the QR code, the header, the page border and the stamps covered with paper on the gold set's synthetic pages (no field under the cover counted), and a county no round trained on against the held-out constituencies |
+| `rfpii_nn/reading.py` | the programmable parts read (M1's three heads, M2's `hm_out`, M3's head, M4 whole): statistics, then the local language model's claims, each tested (by a shortcut test or the weights) and dismissed or kept as a fault (`weights.json`) |
+| `rfpii_nn/m3.py --init RUN`, real pen labels | M3 trained on from a version; real pen under the teacher's signature masks labelled sure pen (`SURE`) and measured (`signature_pen`) |
+| `rfpii_nn/m4.py --init RUN`, `train.py --hold-out-county CODE` | M4 trained on from a version; M1 and M2 trained without a county's pages |
+| `rfpii_nn/cache.py` on a degraded set | degraded copies of training pages cached with their moved labels |
+| `recipes/m1-r4.json`, `m2-r4.json`, `m3-r4.json`, `m4-r4.json` | round 4's recipes |
+
+### Step by step
+
+```sh
+# round 4's data: M1's confused printings, held-like pages, degraded copies of training pages (cached, then deleted)
+$RFPII dataset synth --templates templates --out $W/synth-m1 --count 800 --seed 6000000 --max-side 1280 \
+    --templates-only form34b_2022_block_c --templates-only results_layout_b ...
+$RFPII dataset degrade --from $W/teacher-a --ids TRAIN-IDS.txt --out $W/degr-train-a --seed 9100000 --manifests $W/run-a/public
+$R rfpii_nn.cache --dataset $W/degr-train-a --dataset $W/degr-train-b --out $W/cache-g
+# M1 and M2 (one county kept out), M3 from S_3' and from S_3 (the repair's confirmation), M4
+$R rfpii_nn.train m2 --cache ... --gold $W/gold --recipe nn/recipes/m2-r4.json --init $W/s3 --hold-out-county CCC --out $W/s4
+$R rfpii_nn.m3 train --tiles $W/m3-tiles --recipe nn/recipes/m3-r4.json --init $W/m3r --out $W/m3-r4
+$R rfpii_nn.m4 train --strips $W/m4-strips --recipe nn/recipes/m4-r4.json --init $W/m4 --out $W/m4-r4
+# the report under the owner's stamp rule; an earlier round's again
+$RFPII dataset stamps $W/teacher-a --out $W/stage-stamps/teacher-a.jsonl
+$R rfpii_nn.disagree ... --stage-stamps teacher-a=$W/stage-stamps/teacher-a.jsonl --held-out-county CCC --out $W/s4/report
+$R rfpii_nn.disagree --rescore $W/s3/report --stage-stamps teacher-a=... --out $W/s3-stamps
+# shortcut tests and the reading of the programmable parts
+$R rfpii_nn.shortcuts --models $W/s4 --gold $W/gold --templates templates --report $W/s4/report --out $W/s4/shortcuts.json
+$R rfpii_nn.reading --m1 $W/s4 --m2 $W/s4 --m3 $W/m3-r4 --m4 $W/m4-r4 --model MODEL.gguf --shortcuts $W/s4/shortcuts.json --out $W/s4/reading
+
+# stage E: a batch of degraded copies, read, scored, then deleted; the parts merged
+rfpii redact $W/degraded-2/pages ... --nn-stage-e $W/e-s4 --nn-unpromoted --full-ids --full-phones --vlm-audit --local-review $W/e-s4
+$R rfpii_nn.stage_d --pages-needed 5000 degraded $W/stage-e/parts/degraded-2.json $W/degraded-2:$RUN2
+$R rfpii_nn.stage_d --pages-needed 5000 merge $W/stage-e/degraded.json degraded $W/stage-e/parts/degraded-*.json
+# a round of live sampling: the job with stage E and the local reviewer
+rfpii job job.yaml            # networks: {models: $W/e-s4, primary: true, local_review: true, unpromoted: true}
+$R rfpii_nn.live out > $W/stage-e/live.json     # the job's report.json, counts only
+$R rfpii_nn.promote --run $W/s4 --review $W/s4/review-test.json --stage-d $W/stage-d --stage-e $W/stage-e
+```
+
+### Stage E: what is masked
+
+The networks read the page and it is masked as stage D masks a held page
+(the same signatures, slots, stamps, protected regions and leak check).
+The templates' pass runs too, with its own seed, and its blocks are a
+check: each 8×8 block the templates black and the networks don't is a
+flagged miss, kind 2 where no networks' block touches its connected
+region (a field the networks missed), kind 4 where one does (a mask cut
+short). By default (`union`) those blocks are masked too and the page
+goes on through the gates, the manifest recording them; with `hold` the
+page is held. The results regions the templates protect are protected
+too; after the stamp rule every block the templates black must still be
+black, or the page is held. A page the templates can't read is decided by
+the networks alone and is always reviewed (`--vlm-audit`, or the job's
+review). No page is published with less hidden than the templates would
+hide where they read it.
 
 ## Personal data (NEURAL.md §10)
 

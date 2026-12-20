@@ -364,6 +364,26 @@ struct RedactArgs {
     /// as if the pipeline held it (the manifest says so)
     #[arg(long, hide = true, requires = "nn_stage_d")]
     nn_stage_d_all: bool,
+    /// Stage E (NEURAL.md §7): every page is read by rfpii's own networks
+    /// from this model folder (M1 to M4, each checked against
+    /// nn/registry.json) and masked from what they read; the templates read
+    /// it too, as a check: a block they black and the networks don't is a
+    /// flagged miss, masked too or the page held (--nn-stage-e-misses). A
+    /// page the templates can't read is the networks' alone, as at stage D,
+    /// and always reviewed. Off by default; refused unless the models are
+    /// registered at stage E or above
+    #[arg(long, conflicts_with = "nn_stage_d")]
+    nn_stage_e: Option<PathBuf>,
+    /// With --nn-stage-e: what a block the templates black and the networks
+    /// don't does to its page: `union` (masked too, and the miss recorded
+    /// and flagged) or `hold` (the page held). Either way no page publishes
+    /// with less hidden than the templates would hide
+    #[arg(long, default_value = "union", value_parser = ["union", "hold"])]
+    nn_stage_e_misses: String,
+    /// With --nn-stage-e: the job reviews every page the networks alone
+    /// decided before it is published (`networks.primary`)
+    #[arg(long, hide = true, requires = "nn_stage_e")]
+    nn_stage_e_job_review: bool,
     /// Run models registered below the stage asked, to measure a version
     /// before its gate promotes it; every manifest says so
     #[arg(long)]
@@ -418,8 +438,8 @@ struct VerifyCli {
     /// Also re-run the redaction from the manifest's seed
     #[arg(long, value_name = "TEMPLATES")]
     rerun: Option<PathBuf>,
-    /// Also run the networks the manifest records (stage D's, from this
-    /// model folder) again on the original, and say how close they come to
+    /// Also run the networks the manifest records (stage D's or stage E's,
+    /// from this model folder) again on the original, and say how close they come to
     /// the outputs recorded: a check on the models, not on the form
     #[arg(long, value_name = "MODELS", requires = "original")]
     reinfer: Option<PathBuf>,
@@ -616,7 +636,7 @@ fn cmd_redact(a: RedactArgs) -> Result<i32> {
     mask.full_phones = a.full_phones;
     let nets = |dir: &Option<PathBuf>, stage: &str, reviewer: bool| -> Result<Option<std::sync::Arc<rfpii::nn::Checked>>> {
         let Some(d) = dir else { return Ok(None) };
-        let c = rfpii::nn::check_with(d, &rfpii::nn::registry()?, stage, reviewer, stage == "D", a.nn_unpromoted)?;
+        let c = rfpii::nn::check_with(d, &rfpii::nn::registry()?, stage, reviewer, stage == "D" || stage == "E", a.nn_unpromoted)?;
         // fail fast: the runtime and the models load
         rfpii::nn::with_nets(&c, |_| Ok(()))?;
         if c.unpromoted {
@@ -627,6 +647,7 @@ fn cmd_redact(a: RedactArgs) -> Result<i32> {
     let nn_second_opinion = nets(&a.nn_stage_b, "B", false)?;
     let local_review = nets(&a.local_review, "C", true)?;
     let nn_stage_d = nets(&a.nn_stage_d, "D", false)?;
+    let nn_stage_e = nets(&a.nn_stage_e, "E", false)?;
     let cloud_review = a.vlm_audit && local_review.is_none();
     let cfg = Config {
         templates: a.templates.clone().unwrap_or_default(),
@@ -660,6 +681,9 @@ fn cmd_redact(a: RedactArgs) -> Result<i32> {
         nn_stage_d,
         nn_stage_d_job_review: a.nn_stage_d_job_review,
         nn_stage_d_all: a.nn_stage_d_all,
+        nn_stage_e,
+        nn_stage_e_job_review: a.nn_stage_e_job_review,
+        nn_stage_e_misses: rfpii::held::Misses::parse(&a.nn_stage_e_misses).unwrap_or_default(),
     };
     if a.vlm_rescue && !a.vlm_audit {
         anyhow::bail!("--vlm-rescue needs --vlm-audit: hiding a column whole is only safe when the review checks the result");

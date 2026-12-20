@@ -21,7 +21,7 @@ rounded as Python rounds, at most `MAX_W`); each pixel (255 - v) / 255 in
 float32. Its rows are the 48 input channels of the 1-D convolutions.
 
     python3 -I nn/run.py rfpii_nn.m4 prepare --synthetic DS ... --teacher DS ... --gold G --out STRIPS
-    python3 -I nn/run.py rfpii_nn.m4 train --strips STRIPS --recipe nn/recipes/m4.json --out RUN
+    python3 -I nn/run.py rfpii_nn.m4 train --strips STRIPS --recipe nn/recipes/m4.json --out RUN [--init RUN0]
     python3 -I nn/run.py rfpii_nn.m4 export --run RUN
     python3 -I nn/run.py rfpii_nn.m4 measure --run RUN --gold G --teacher-gold T0GOLD --teacher DS ... --manifests ... --out RUN/m4-measure.json
 """
@@ -308,7 +308,7 @@ def batch_of(items, idx, rng, jitter=True):
     return X, T, M
 
 
-def train(strips, recipe_path, out):
+def train(strips, recipe_path, out, init=None):
     from .train import Checkpoint, versions, commit, now, write_private
     torch = _torch()
     with open(recipe_path, encoding="utf-8") as f:
@@ -323,10 +323,16 @@ def train(strips, recipe_path, out):
     dl_sha = hashlib.sha256(text.encode()).hexdigest()
     write_private(os.path.join(out, "m4_data_list.txt"), text)
     model = build_m4(recipe.get("width", 14))
+    started = None
+    if init:
+        # the previous version's weights (NEURAL.md §6: S_k from S_(k-1))
+        with open(os.path.join(init, "m4.pt"), "rb") as f:
+            started = {"run": os.path.basename(os.path.normpath(init)), "file": "m4.pt", "sha256": hashlib.sha256(f.read()).hexdigest()}
+        model.load_state_dict(torch.load(os.path.join(init, "m4.pt"), map_location="cpu", weights_only=False)["state"])
     opt = torch.optim.AdamW(model.parameters(), lr=recipe["lr"], weight_decay=1e-4)
     steps = recipe["steps"]
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=recipe["lr"], total_steps=steps, pct_start=0.05)
-    ck = Checkpoint(torch, os.path.join(out, "m4.ckpt"), recipe, dl_sha, recipe.get("checkpoint_minutes", 10))
+    ck = Checkpoint(torch, os.path.join(out, "m4.ckpt"), dict(recipe, init=started), dl_sha, recipe.get("checkpoint_minutes", 10))
     start, losses, spent = ck.load(model, opt, sched, rng)
     t0 = time.time()
     pw = torch.tensor([1.0, recipe.get("cut_weight", 4.0)])[None, :, None]
@@ -351,7 +357,7 @@ def train(strips, recipe_path, out):
     torch.save({"state": model.state_dict(), "recipe": recipe}, os.path.join(out, "m4.pt"))
     run_path = os.path.join(out, "run.json")
     run = json.load(open(run_path, encoding="utf-8")) if os.path.exists(run_path) else {}
-    run["m4"] = {"recipe": recipe, "commit": commit(), "versions": versions(), "data_list_sha256": dl_sha,
+    run["m4"] = {"recipe": recipe, "init": started, "commit": commit(), "versions": versions(), "data_list_sha256": dl_sha,
                  "strips": {"synthetic": sum(1 for i in tr if i["src"] == "synthetic"), "real": sum(1 for i in tr if i["src"] == "real")},
                  "params": n_params(model), "steps": steps, "seconds": round(seconds, 1), "finished": now(), "val_synthetic": val}
     write_private(run_path, json.dumps(run, indent=1) + "\n")
@@ -624,6 +630,7 @@ def main(argv=None):
     t.add_argument("--strips", required=True)
     t.add_argument("--recipe", required=True)
     t.add_argument("--out", required=True)
+    t.add_argument("--init", help="a run to start from (its m4.pt): the previous version")
     e = sub.add_parser("export")
     e.add_argument("--run", required=True)
     m = sub.add_parser("measure")
@@ -639,7 +646,7 @@ def main(argv=None):
     if a.cmd == "prepare":
         r = prepare(a.synthetic, a.teacher, a.gold, a.out, a.max_synth_pages)
     elif a.cmd == "train":
-        r = train(a.strips, a.recipe, a.out)
+        r = train(a.strips, a.recipe, a.out, a.init)
     elif a.cmd == "export":
         r = export(a.run)
     else:

@@ -1426,7 +1426,8 @@ pub fn ledger_record(m: &Value) -> Option<Value> {
     let b = m["settings"].get("nn_stage_b").filter(|v| !v.is_null());
     let c = m["review_settings"].get("local_review").filter(|v| !v.is_null());
     let d = m["settings"].get("nn_stage_d").filter(|v| !v.is_null());
-    if b.is_none() && c.is_none() && d.is_none() {
+    let e = m["settings"].get("nn_stage_e").filter(|v| !v.is_null());
+    if b.is_none() && c.is_none() && d.is_none() && e.is_none() {
         return None;
     }
     let models = |v: Option<&Value>| v.map(|v| v["models"].clone());
@@ -1435,6 +1436,14 @@ pub fn ledger_record(m: &Value) -> Option<Value> {
     if let Some(d) = d {
         let pages: Vec<Value> = m["pages"].as_array().into_iter().flatten().filter(|p| p.get("nn_stage_d").is_some()).map(|p| p["index"].clone()).collect();
         r["stage_d"] = json!({"models": d["models"], "pages": pages});
+    }
+    // stage E: the models, the pages they read (every page), and those the
+    // templates could not read, which the networks alone decided
+    if let Some(e) = e {
+        let read = |p: &&Value| p.get("nn_stage_e").is_some();
+        let pages: Vec<Value> = m["pages"].as_array().into_iter().flatten().filter(read).map(|p| p["index"].clone()).collect();
+        let alone: Vec<Value> = m["pages"].as_array().into_iter().flatten().filter(read).filter(|p| p["nn_stage_e"]["check"]["templates"]["ok"] != true).map(|p| p["index"].clone()).collect();
+        r["stage_e"] = json!({"models": e["models"], "misses": e["misses"], "pages": pages, "networks_alone": alone});
     }
     Some(r)
 }

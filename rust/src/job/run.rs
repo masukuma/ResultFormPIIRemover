@@ -219,12 +219,19 @@ impl Job {
         if let Some(n) = self.spec.networks.as_ref().filter(|n| n.second_opinion) {
             f.extend(["--nn-stage-b".into(), p(&n.models)]);
         }
-        // stage D: held pages read by the networks; the job reviews each
-        // page published so before it releases it (`qa`)
-        if let Some(n) = self.spec.networks.as_ref().filter(|_| self.spec.held_pages == HeldPages::Local) {
+        // stage E: every page read by the networks, the templates a check;
+        // the job reviews each page the networks alone decided before it
+        // releases it (`qa`). It reads held pages too, so it takes stage D's
+        // place
+        if let Some(n) = self.spec.networks.as_ref().filter(|n| n.primary) {
+            f.extend(["--nn-stage-e".into(), p(&n.models), "--nn-stage-e-job-review".into()]);
+            f.extend(["--nn-stage-e-misses".into(), n.misses.clone().unwrap_or_else(|| "union".into())]);
+        } else if let Some(n) = self.spec.networks.as_ref().filter(|_| self.spec.held_pages == HeldPages::Local) {
+            // stage D: held pages read by the networks; the job reviews each
+            // page published so before it releases it (`qa`)
             f.extend(["--nn-stage-d".into(), p(&n.models), "--nn-stage-d-job-review".into()]);
         }
-        if self.spec.networks.as_ref().is_some_and(|n| n.unpromoted && (n.second_opinion || self.spec.held_pages == HeldPages::Local)) {
+        if self.spec.networks.as_ref().is_some_and(|n| n.unpromoted && (n.second_opinion || n.primary || self.spec.held_pages == HeldPages::Local)) {
             f.push("--nn-unpromoted".into());
         }
         if let Some(s) = spots {
@@ -309,11 +316,15 @@ impl Job {
         self.review(phase, &located, "located", false)
     }
 
-    /// Whether a page of a staged unit was read by stage D (its manifest
-    /// records `nn_stage_d`).
+    /// Whether a page of a staged unit was decided by the networks alone:
+    /// read by stage D (its manifest records `nn_stage_d`), or by stage E
+    /// where the templates could not read it (`nn_stage_e`, its check's
+    /// templates not ok).
     fn read_by_stage_d(&self, u: &Unit) -> bool {
         crate::manifest::read_json(&u.at(&self.staging(), ".manifest.json"))
-            .map(|m| m["pages"].as_array().into_iter().flatten().any(|p| p.get("nn_stage_d").is_some()))
+            .map(|m| {
+                m["pages"].as_array().into_iter().flatten().any(|p| p.get("nn_stage_d").is_some() || p.get("nn_stage_e").is_some_and(|e| e["check"]["templates"]["ok"] != true))
+            })
             .unwrap_or(false)
     }
 
@@ -567,7 +578,15 @@ impl Job {
             let c = crate::nn::check(&n.models, &reg, "B", false, n.unpromoted)?;
             journal.decision("plan", "stage B", json!(["rfpii's own networks add masks where they find a field the pipeline left visible (the union of both)"]), c.record())?;
         }
-        if spec.held_pages == HeldPages::Local {
+        if n.primary {
+            let c = crate::nn::check_with(&n.models, &reg, "E", false, true, n.unpromoted)?;
+            journal.decision(
+                "plan",
+                "stage E",
+                json!(["rfpii's own networks read every page on this machine, the templates checking them: a block the templates black and the networks don't is masked too or the page held; a page the networks alone decide is always reviewed"]),
+                json!({"models": c.record(), "misses": n.misses.clone().unwrap_or_else(|| "union".into())}),
+            )?;
+        } else if spec.held_pages == HeldPages::Local {
             let c = crate::nn::check_with(&n.models, &reg, "D", false, true, n.unpromoted)?;
             journal.decision("plan", "stage D", json!(["held pages are read by rfpii's own networks on this machine; a page published so is always reviewed"]), c.record())?;
         }

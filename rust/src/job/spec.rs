@@ -15,6 +15,7 @@
 //! models: {orchestrator: [gpt-oss:120b, kimi-k2.6], vision: [gemma4:31b]}
 //! budget: {model_requests: 20000, hours: 12}
 //! networks: {models: /opt/rfpii/nn, second_opinion: true, local_review: true}   # optional (NEURAL.md §7)
+//! # or, stage E: {models: /opt/rfpii/nn, primary: true, misses: union}: the networks read every page, the templates check them
 //! ```
 
 use anyhow::{Context, Result};
@@ -102,9 +103,14 @@ pub struct Models {
 /// must match `nn/registry.json`: stage B (`second_opinion`) adds their
 /// masks to every `redact` call of the job; stage C (`local_review`)
 /// reviews published pages with the local reviewer in place of the vision
-/// model, so the review sends nothing abroad. Each is refused unless its
-/// models are registered at that stage or above, or `unpromoted` says the
-/// job only measures them.
+/// model, so the review sends nothing abroad; stage E (`primary`) makes
+/// them the primary reader of every page of every `redact` call, the
+/// templates a check against them (`misses`: what a block the templates
+/// black and the networks don't does, `union` by default or `hold`), and
+/// the job reviews every page the networks alone decided (one the
+/// templates can't read) before it is released, as a page stage D read.
+/// Each is refused unless its models are registered at that stage or
+/// above, or `unpromoted` says the job only measures them.
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Networks {
@@ -113,6 +119,10 @@ pub struct Networks {
     pub second_opinion: bool,
     #[serde(default)]
     pub local_review: bool,
+    #[serde(default)]
+    pub primary: bool,
+    #[serde(default)]
+    pub misses: Option<String>,
     #[serde(default)]
     pub unpromoted: bool,
 }
@@ -180,6 +190,14 @@ impl JobFile {
         if let Some(n) = j.networks.as_mut() {
             n.models = abs(&n.models);
         }
+        if let Some(m) = j.networks.as_ref().and_then(|n| n.misses.as_deref()) {
+            if crate::held::Misses::parse(m).is_none() {
+                anyhow::bail!("{}: networks.misses is union or hold, not {:?}", path.display(), m);
+            }
+        }
+        if j.networks.as_ref().is_some_and(|n| n.misses.is_some() && !n.primary) {
+            anyhow::bail!("{}: networks.misses applies to stage E (primary: true) only", path.display());
+        }
         if j.held_pages == HeldPages::Local && j.networks.is_none() {
             anyhow::bail!("{}: held_pages: local reads held pages with rfpii's own networks, and the job file names none (networks: {{models: FOLDER}})", path.display());
         }
@@ -223,7 +241,15 @@ mod tests {
         std::fs::write(dir.join("local2.yaml"), "inputs: [in/]\noutputs: out\nsign_key: k\ncontroller: c\ntemplates: t\nheld_pages: local\nnetworks: {models: nn}\n").unwrap();
         assert_eq!(JobFile::load(&dir.join("local2.yaml")).unwrap().held_pages, HeldPages::Local);
         let n = JobFile::load(&dir.join("nn.yaml")).unwrap().networks.unwrap();
-        assert!(n.models == dir.join("nn") && n.local_review && !n.second_opinion && !n.unpromoted);
+        assert!(n.models == dir.join("nn") && n.local_review && !n.second_opinion && !n.unpromoted && !n.primary);
+        // stage E: the networks the primary reader, the templates a check
+        std::fs::write(dir.join("e.yaml"), "inputs: [in/]\noutputs: out\nsign_key: k\ncontroller: c\ntemplates: t\nnetworks: {models: nn, primary: true, misses: hold}\n").unwrap();
+        let e = JobFile::load(&dir.join("e.yaml")).unwrap().networks.unwrap();
+        assert!(e.primary && e.misses.as_deref() == Some("hold"));
+        std::fs::write(dir.join("e2.yaml"), "inputs: [in/]\noutputs: out\nsign_key: k\ncontroller: c\ntemplates: t\nnetworks: {models: nn, primary: true, misses: sometimes}\n").unwrap();
+        assert!(JobFile::load(&dir.join("e2.yaml")).is_err());
+        std::fs::write(dir.join("e3.yaml"), "inputs: [in/]\noutputs: out\nsign_key: k\ncontroller: c\ntemplates: t\nnetworks: {models: nn, misses: hold}\n").unwrap();
+        assert!(JobFile::load(&dir.join("e3.yaml")).is_err());
         std::fs::write(dir.join("nn2.yaml"), "inputs: [in/]\noutputs: out\nsign_key: k\ncontroller: c\ntemplates: t\nnetworks: {models: nn, stage: E}\n").unwrap();
         assert!(JobFile::load(&dir.join("nn2.yaml")).is_err());
     }
