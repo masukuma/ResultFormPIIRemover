@@ -2,11 +2,13 @@
 counts against stages D and E only where the stage's own stamp finder
 misses it too), and stage E's gate."""
 
+import contextlib
+import io
 import json
 import os
 import unittest
 
-from rfpii_nn import disagree, promote, stage_d
+from rfpii_nn import disagree, live, promote, stage_d
 
 from .helpers import TempDir
 
@@ -375,6 +377,49 @@ class ReadingTest(unittest.TestCase):
         self.assertIsNone(claims)
         tests = reading.test_claims(p, [{"kind": "shortcut", "feature": "header"}], st, shortcuts)
         self.assertEqual((tests[0]["result"], tests[0]["fault"]), ("confirmed", True))
+
+
+class LiveSamplingTest(unittest.TestCase):
+    """A job's report.json as stage E's gate reads it (live.json)."""
+
+    def group(self, met=True, patterns=(), **kw):
+        g = {"documents": 900, "published": 777, "held": 74, "verified": 777, "verify_failed": 0, "reruns": 510, "reruns_failed": 0,
+             "at_risk": 704, "findings": 3, "quarantined": 0, "reviewed": {"risk": 570, "sample": 63},
+             "leak_rate": {"population": 900, "sampled": 700, "leaks": 0, "met": met}, "patterns": list(patterns),
+             "gate": [{"condition": "4. the random sample bounds the leak rate", "ok": met}]}
+        g.update(kw)
+        return g
+
+    def test_every_group_bounded_and_no_pattern(self):
+        r = {"groups": [self.group(), self.group()], "held": {"reasons": {"a": 1}}, "held_sent_to_cloud": [], "model_requests": 0}
+        x = live.summarise(r)
+        self.assertTrue(x["passes"])
+        self.assertEqual((x["groups"], x["published"], x["reruns"], x["reviewed"]["risk"]), (2, 1554, 1020, 1140))
+        self.assertEqual(x["conditions_failed"], {})
+
+    def test_each_condition_can_fail_it(self):
+        for bad in ({"groups": [self.group(), self.group(met=False)]},
+                    {"groups": [self.group(patterns=["signature"])]},
+                    {"groups": [self.group(verify_failed=1)]},
+                    {"groups": [self.group(reruns_failed=1)]},
+                    {"groups": [self.group()], "stopped": True},
+                    {"groups": [self.group()], "held_sent_to_cloud": ["held page"]},
+                    {"groups": []}):
+            self.assertFalse(live.summarise(bad)["passes"], bad)
+        x = live.summarise({"groups": [self.group(met=False)]})
+        self.assertEqual(x["conditions_failed"], {"4. the random sample bounds the leak rate": 1})
+
+    def test_the_command_writes_counts_only(self):
+        r = {"groups": [dict(self.group(), id="a group's name")], "held": {"pages": [{"document": "a page's name"}]}}
+        with TempDir() as d:
+            with open(os.path.join(d, "report.json"), "w") as f:
+                json.dump(r, f)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(live.main([d]), 0)
+        out = buf.getvalue()
+        self.assertNotIn("name", out)
+        self.assertEqual(json.loads(out)["review"], "local")
 
 
 if __name__ == "__main__":

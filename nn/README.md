@@ -936,6 +936,7 @@ reached is in NEURAL.md §12 ("Milestone 6").
 | `rfpii_nn/disagree.py --stage-stamps NAME=F.jsonl [--stamp-rule real_misses\|all] [--rescore REPORT] [--held-out-county CODE]` | kind 3 (a stamp M2 misses) counts against D and E only where the stage's stamp finder misses it too (`real_misses`, the default) or always (`all`); `--rescore` applies it to an existing report; `--held-out-county` groups the pages of a county no round trained on |
 | `rfpii_nn/stage_d.py [--pages-needed 5000] ... merge OUT WHAT PART...` | stage E's gate as stage D's (every teacher block black on every page published, no page missed, no results region touched, kind 3 under the stamp rule), plus the networks' own recall before the templates' blocks are added and the flagged misses by kind; `merge` adds the parts of batches scored one at a time |
 | `rfpii_nn/promote.py --stage-e DIR [--stamp-rule R]` | the gate for E: ≥ 5,000 degraded pages, synthetic field recall 1.0, ≥ 199 planted leaks all found, §6.2's targets, no flagged miss of kind 2 or 4, the shortcut tests (`shortcuts.json`), the weight reading (`weights.json`) and a round of live sampling (`live.json`) |
+| `rfpii_nn/live.py OUT [--review local\|cloud]` | a job's round of live sampling (HARNESS.md §8 and §9) as E's gate reads it, from the job's `report.json`, counts only: passes when every group's random sample bounds its leak rate, no pattern is open, the job was not stopped, every `verify` and `verify --rerun` passed and no held page went to a cloud model |
 | `rfpii_nn/shortcuts.py` | each round's shortcut tests: the QR code, the header, the page border and the stamps covered with paper on the gold set's synthetic pages (no field under the cover counted), and a county no round trained on against the held-out constituencies |
 | `rfpii_nn/reading.py` | the programmable parts read (M1's three heads, M2's `hm_out`, M3's head, M4 whole): statistics, then the local language model's claims, each tested (by a shortcut test or the weights) and dismissed or kept as a fault (`weights.json`) |
 | `rfpii_nn/m3.py --init RUN`, real pen labels | M3 trained on from a version; real pen under the teacher's signature masks labelled sure pen (`SURE`) and measured (`signature_pen`) |
@@ -969,6 +970,7 @@ $R rfpii_nn.stage_d --pages-needed 5000 degraded $W/stage-e/parts/degraded-2.jso
 $R rfpii_nn.stage_d --pages-needed 5000 merge $W/stage-e/degraded.json degraded $W/stage-e/parts/degraded-*.json
 # a round of live sampling: the job with stage E and the local reviewer
 rfpii job job.yaml            # networks: {models: $W/e-s4, primary: true, local_review: true, unpromoted: true}
+$R rfpii_nn.live out > $W/stage-e/live.json     # the job's report.json, counts only
 $R rfpii_nn.promote --run $W/s4 --review $W/s4/review-test.json --stage-d $W/stage-d --stage-e $W/stage-e
 ```
 
