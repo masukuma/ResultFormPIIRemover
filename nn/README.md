@@ -991,6 +991,70 @@ the networks alone and is always reviewed (`--vlm-audit`, or the job's
 review). No page is published with less hidden than the templates would
 hide where they read it.
 
+## Milestone 7: the field trial
+
+NEURAL.md §11.7, as the owner defined it on 19 December 2026: stage E
+run unpromoted, for measurement only, beside the templates on a held-out
+real batch; leaks, held forms, speed and cost reported; whether to retire
+the template path recommended to the owner, not made. No round, nothing
+registered above stage A, no product default changed. What it found is in
+NEURAL.md §12 ("Milestone 7").
+
+Three readers read the same originals, each a `rfpii redact` run of one
+binary built from main:
+
+- **P**, the templates only, as the product runs them, with the seed
+  stage E's templates' pass uses (hidden flag `--seed SE ^ 0x5354414745450001`
+  for stage E's `--seed SE`), so P's blocks are exactly E's check;
+- **E**, `--nn-stage-e DIR --nn-unpromoted` (union), with no review: a
+  page the networks alone read is held for want of one; those pages again
+  with `--vlm-audit --local-review DIR`, as a review would decide them;
+- **N**, the networks alone: E's own read before the templates' blocks
+  are added (the manifest's `nn_stage_e.check.networks_grid`), measured,
+  never published;
+
+and T0, milestone 3's teacher, as the fixed reference.
+
+| | |
+|---|---|
+| `rfpii_nn/trial.py compare OUT --p RUN --e RUN [--er RUN] [--t0 RUN] [--dataset DS --templates T] [--gold]` | the readers side by side: pages published and held (reasons grouped), how the outcomes cross, E's pages by how they were decided (templates read, networks alone, after the review); on the pages two readers publish the blocks each hides and how they agree each way (recall, the 5% margin, E's flagged misses); with P's teacher dataset (`dataset build` of P's run `--review`, for the page images and P's fields), what lies under the blocks one hides and another doesn't (writing by M3's pen or the rules' ink, or print and paper), the characters of P's ID and phone fields each hides, the results regions (P's protected, M2's) and stamp rings each touches; `--gold` on the gold set's synthetic pages: fields whose writing still shows, names and results regions touched |
+| `rfpii_nn/trial.py review OUT --p RUN --e RUN [--er RUN] --dataset DS --templates T --models DIR` | the local reviewer (M1, M2, R1, as stage C runs it, comments policy included) on P's and E's published pages: finds by class, and on the pages both publish what it finds on one that the other hides; leaks planted on each reader's output as `stage_d plant` plants them (a field the reader masked, at least 0.3 of its box black, undone or cut back where the writing under its blocks then shows), each looked for; M2's name boxes on the originals and how many each reader touches |
+| `rfpii_nn/trial.py job OUT JOB_OUT` | a job's report and journal counted: `live.summarise`, held reasons grouped, the review's pages by why, local review calls, findings by label, model requests and usage, elapsed time |
+| `rfpii_nn/trial.py merge OUT PART...` | batches' counts as one, shares worked out again |
+
+Every output is counts only: no page, station, constituency or county,
+no id or file name, no text of a page (a held reason is grouped by its
+first clause, numbers, paths and quoted words taken out).
+
+### Step by step
+
+```sh
+B=rust/target/release/rfpii; R="python3 -I nn/run.py"; E=$W/e-s4
+SE=6d370007; SP=5354414728720006    # SP = SE ^ 0x5354414745450001
+# the readers on one batch's originals (extracted with `corpus extract`), each timed
+$B redact $SRC --templates templates --out $W/runs/p/public --review $W/runs/p/review --no-pdf-signature --workers 4 --resume --seed $SP
+$B redact $SRC ... --out $W/runs/e/public --review $W/runs/e/review ... --nn-stage-e $E --nn-unpromoted --seed $SE
+# the pages E held for want of a review, again with the local review
+$B redact $ER_SRC ... --out $W/runs/er/public ... --nn-stage-e $E --nn-unpromoted --seed $SE --vlm-audit --local-review $E
+# P's teacher dataset: the page images, P's fields, the rules' ink
+$B dataset build $W/runs/p/public --originals $SRC --templates templates --review $W/runs/p/review --out $W/ds/p
+# the measures, per batch, then merged
+$R rfpii_nn.trial compare $W/stats/compare.json --t0 $W/runs/t0 --p $W/runs/p --e $W/runs/e --er $W/runs/er --dataset $W/ds/p --templates templates
+$R rfpii_nn.trial review $W/stats/review.json --p $W/runs/p --e $W/runs/e --er $W/runs/er --dataset $W/ds/p --templates templates --models $E
+$R rfpii_nn.trial compare $W/stats/compare-gold.json --t0 $T0_GOLD --p $W/runs/p-gold --e $W/runs/e-gold --dataset $W/gold/synthetic --templates templates --gold
+$R rfpii_nn.trial merge $W/stats/compare-all.json $W/stats/compare-00.json $W/stats/compare-01.json
+# the job once with P and once with E (the local reviewer as its review; no model named)
+rfpii job job-p.yaml    # networks: {models: $E, local_review: true, unpromoted: true}
+rfpii job job-e.yaml    # networks: {models: $E, primary: true, misses: union, local_review: true, unpromoted: true}
+$R rfpii_nn.trial job $W/stats/job-p.json job-p/out
+```
+
+Each run's wall and CPU time and peak memory are taken from `getrusage`
+around it; `rfpii verify` checks every published document against its
+manifest, original and ledger, `--rerun` a sample, `--reinfer` some of
+E's. Once a batch is measured its extracted originals, runs, datasets
+and job outputs are deleted by exact path; only the counts are kept.
+
 ## Personal data (NEURAL.md §10)
 
 Teacher datasets and the reference set are personal data: names, ID and
