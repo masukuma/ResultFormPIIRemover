@@ -95,6 +95,55 @@
    }
   },
   {
+   "model": "M1",
+   "name": "M1 page classifier",
+   "version": "S_4",
+   "stage": "A",
+   "round": 4,
+   "onnx": {
+    "file": "m1.onnx",
+    "sha256": "c5a40bdfbe8c04fb1673236082e0e472951f03f759370f5b8dc1dbbee6a39552",
+    "bytes": 2363508,
+    "opset": 17,
+    "parity": {
+     "max_abs_diff": 1.1444091796875e-05,
+     "same_answers": true,
+     "inputs": 18
+    }
+   },
+   "kept_at": "project cloud instance:/home/user/nn-data/work/m6/s4/m1.onnx",
+   "created": "2026-12-19T20:42:46+00:00",
+   "recipe": "nn/recipes/m1-r4.json",
+   "seed": 30414,
+   "commit": "a11bba69d79cb90b4663e3960e9afd49d6867ea9",
+   "versions": {
+    "python": "3.13.18",
+    "torch": "2.16.0+cu132",
+    "numpy": "2.5.3",
+    "opencv": "5.1.0",
+    "onnx": "1.24.0",
+    "onnxruntime": "1.29.0"
+   },
+   "params": 587754,
+   "data": {
+    "train_pages": 9401,
+    "val_pages": 856,
+    "by_source": {
+     "teacher": 6064,
+     "synthetic": 3337
+    },
+    "data_list_sha256": "bb0bbded6fb295590093f52822edcac06fd9853c99836cf3cc9f37570928805f",
+    "real_forms": true
+   },
+   "card": "nn/cards/m1-s4.md",
+   "trained_from": {
+    "run": "s1",
+    "file": "m1.pt",
+    "sha256": "8651fbf55ef8b30f6007af31b4b11b37ad26a49aa56fe65e769367f530d8dbb9",
+    "grown": []
+   }
+  },
+  {
    "model": "M2",
    "name": "M2 field detector",
    "version": "S_0",
@@ -485,6 +534,82 @@
    ]
   },
   {
+   "model": "M2",
+   "name": "M2 field detector",
+   "version": "S_4",
+   "stage": "A",
+   "round": 4,
+   "onnx": {
+    "file": "m2.onnx",
+    "sha256": "8138e76c53e505460746e74aa96ee8bb8e3aeb62286f0deedcc2b32e38026d48",
+    "bytes": 4611657,
+    "opset": 17,
+    "parity": {
+     "max_abs_diff": 0.00366973876953125,
+     "same_answers": true,
+     "inputs": 18
+    }
+   },
+   "kept_at": "project cloud instance:/home/user/nn-data/work/m6/s4/m2.onnx",
+   "created": "2026-12-19T22:05:05+00:00",
+   "recipe": "nn/recipes/m2-r4.json",
+   "seed": 30444,
+   "commit": "a11bba69d79cb90b4663e3960e9afd49d6867ea9",
+   "versions": {
+    "python": "3.13.18",
+    "torch": "2.16.0+cu132",
+    "numpy": "2.5.3",
+    "opencv": "5.1.0",
+    "onnx": "1.24.0",
+    "onnxruntime": "1.29.0"
+   },
+   "params": 1151262,
+   "data": {
+    "train_pages": 9401,
+    "val_pages": 400,
+    "by_source": {
+     "teacher": 6064,
+     "synthetic": 3337
+    },
+    "data_list_sha256": "bb0bbded6fb295590093f52822edcac06fd9853c99836cf3cc9f37570928805f",
+    "real_forms": true
+   },
+   "card": "nn/cards/m2-s4.md",
+   "trained_from": {
+    "run": "s3",
+    "file": "m2.pt",
+    "sha256": "94e7520a03518dab107ff4e92f3d510e294c26cf1418892cfb905dbc487f99b1",
+    "grown": []
+   },
+   "thresholds": [
+    0.3,
+    0.4,
+    0.3,
+    0.4,
+    0.45,
+    0.35,
+    0.55,
+    0.5,
+    0.35,
+    0.25
+   ],
+   "input": {
+    "side": 1280
+   },
+   "classes": [
+    "signature",
+    "id_number",
+    "phone_number",
+    "name",
+    "stamp",
+    "results_region",
+    "agents_table",
+    "declaration",
+    "comments",
+    "comment_text"
+   ]
+  },
+  {
    "model": "M3",
    "name": "M3 ink segmenter",
    "version": "S_3",
@@ -599,6 +724,57 @@
    }
   },
   {
+   "model": "M3",
+   "name": "M3 ink segmenter",
+   "version": "S_4",
+   "stage": "A",
+   "round": 4,
+   "onnx": {
+    "file": "m3.onnx",
+    "sha256": "580b9a3c4844a992c438faf45951285099945445513e2d8c4e22876341af3c91",
+    "bytes": 423238,
+    "opset": 17,
+    "parity": {
+     "max_abs_diff": 0.0002516508102416992,
+     "same_marks_per_million": 1000000
+    }
+   },
+   "kept_at": "project cloud instance:/home/user/nn-data/work/m6/m3-r4/m3.onnx",
+   "created": "2026-12-19T22:26:52+00:00",
+   "recipe": "nn/recipes/m3.json",
+   "seed": 54,
+   "commit": "a11bba69d79cb90b4663e3960e9afd49d6867ea9",
+   "versions": {
+    "python": "3.13.18",
+    "torch": "2.16.0+cu132",
+    "numpy": "2.5.3",
+    "opencv": "5.1.0",
+    "onnx": "1.24.0",
+    "onnxruntime": "1.29.0"
+   },
+   "params": 90216,
+   "data": {
+    "tiles": 8392,
+    "by_source": {
+     "synthetic": 4552,
+     "real": 3840
+    },
+    "data_list_sha256": "26b7ce75277e70a02b51756cca0833d3835e5ded889e8b309378f8f10d588746",
+    "real_forms": true
+   },
+   "card": "nn/cards/m3-s4.md",
+   "outputs": [
+    "paper",
+    "print",
+    "pen",
+    "stamp"
+   ],
+   "input": {
+    "tile": 512,
+    "overlap": 64
+   }
+  },
+  {
    "model": "M4",
    "name": "M4 character slots",
    "version": "S_3",
@@ -637,6 +813,54 @@
     "real_forms": true
    },
    "card": "nn/cards/m4-s3.md",
+   "outputs": [
+    "inside",
+    "cut"
+   ],
+   "input": {
+    "strip_height": 48,
+    "max_width": 640
+   }
+  },
+  {
+   "model": "M4",
+   "name": "M4 character slots",
+   "version": "S_4",
+   "stage": "A",
+   "round": 4,
+   "onnx": {
+    "file": "m4.onnx",
+    "sha256": "d7b2ab2cf90ad35c79b59eb450845f308f0df2598d6cbdc2b324fdb720bce98f",
+    "bytes": 31510,
+    "opset": 17,
+    "parity": {
+     "max_abs_diff": 2.9802322387695312e-06,
+     "same_slots": true
+    }
+   },
+   "kept_at": "project cloud instance:/home/user/nn-data/work/m6/m4-r4/m4.onnx",
+   "created": "2026-12-19T23:07:54+00:00",
+   "recipe": "nn/recipes/m4.json",
+   "seed": 74,
+   "commit": "a11bba69d79cb90b4663e3960e9afd49d6867ea9",
+   "versions": {
+    "python": "3.13.18",
+    "torch": "2.16.0+cu132",
+    "numpy": "2.5.3",
+    "opencv": "5.1.0",
+    "onnx": "1.24.0",
+    "onnxruntime": "1.29.0"
+   },
+   "params": 7380,
+   "data": {
+    "strips": {
+     "synthetic": 10112,
+     "real": 14201
+    },
+    "data_list_sha256": "4c2c0b1cd5c6dccc9be34230dfb4961961b8f37b8686b4cca89b31e84da0e142",
+    "real_forms": true
+   },
+   "card": "nn/cards/m4-s4.md",
    "outputs": [
     "inside",
     "cut"
