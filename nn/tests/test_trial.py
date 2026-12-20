@@ -167,6 +167,35 @@ class CompareTest(unittest.TestCase):
             self.assertEqual(res["regions"]["p"]["blocks_touched"], 0)
 
 
+class RingsTest(unittest.TestCase):
+    def test_a_ring_crossed_by_the_readers_own_band_across_the_stamp(self):
+        with TempDir() as d:
+            p, e = os.path.join(d, "p"), os.path.join(d, "e")
+            stamp = {"kind": "stamp", "name": "stamp", "circle": [60, 24, 12]}
+            manifest(p, "a", "A", grid((1, 1)), protected=[stamp])
+            # E's block (4, 7), centre (60, 36), lies on the ring: across it,
+            # its own field band (the stamp rule's) on the first page, none on the second
+            manifest(e, "a", "A", grid((1, 1), (4, 7)), nn_stage_e=stage_e(True, grid((1, 1))),
+                     protected=[dict(stamp, except_blocks=[[56, 32, 8, 8]])])
+            manifest(p, "b", "B", grid((1, 1)), protected=[stamp])
+            manifest(e, "b", "B", grid((1, 1), (4, 7)), nn_stage_e=stage_e(True, grid((1, 1))), protected=[stamp])
+            ds = os.path.join(d, "ds")
+            for sub in ("pages", "labels", "masks"):
+                os.makedirs(os.path.join(ds, sub))
+            lines = []
+            for pid, sha in (("a", "A"), ("b", "B")):
+                Image.fromarray(np.full((H, W, 3), 245, np.uint8)).save(os.path.join(ds, "pages", pid + ".png"))
+                Image.fromarray(np.zeros((H, W), np.uint8)).save(os.path.join(ds, "masks", pid + ".png"))
+                with open(os.path.join(ds, "labels", pid + ".json"), "w") as f:
+                    json.dump({"page": {"width": W, "height": H, "source": {"sha256": sha, "page": 1}}, "boxes": []}, f)
+                lines.append({"id": pid, "image": "pages/%s.png" % pid, "labels": "labels/%s.json" % pid, "mask": "masks/%s.png" % pid})
+            with open(os.path.join(ds, "index.jsonl"), "w") as f:
+                f.write("".join(json.dumps(x) + "\n" for x in lines))
+            res = trial.compare(Args(p=p, e=e, dataset=ds))
+            self.assertEqual(res["rings"]["p"], {"stamps": 2, "intact": 2, "intact_but_own_bands": 2})
+            self.assertEqual(res["rings"]["e"], {"stamps": 2, "intact": 0, "intact_but_own_bands": 1})
+
+
 class GoldTest(unittest.TestCase):
     def test_fields_showing_and_names_on_the_truth(self):
         with TempDir() as d:

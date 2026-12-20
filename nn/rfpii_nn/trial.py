@@ -416,13 +416,21 @@ def _page_measures(c, o, grids, page, labels, pen):
     # stamp rings: P's stamps (as now), under each reader's blocks
     if o.get("p") is not None and o["p"][0] == "published" and page.stamps:
         for n in readers:
-            saved = page.grid
+            saved, excepts = page.grid, page.excepts
+            # the reader's own field bands across a stamp (the stamp rule's,
+            # in its manifest) beside P's
+            own = o.get("e" if n == "n" else n)
+            own_bands = [b for pr in ((own[1].get("protected") or []) if own and own[0] == "published" else [])
+                         if pr.get("kind") == "stamp" for b in (pr.get("except_blocks") or [])]
             page.grid = grids[n]
             for s in page.stamps:
                 if not s.get("circle") or len(s["circle"]) != 3:
                     continue
                 inc(c, "rings", n, "stamps")
                 inc(c, "rings", n, "intact", by=1 if page.ring_intact(s["circle"]) else 0)
+                page.excepts = excepts + own_bands
+                inc(c, "rings", n, "intact_but_own_bands", by=1 if page.ring_intact(s["circle"]) else 0)
+                page.excepts = excepts
             page.grid = saved
     if not gold:
         return
