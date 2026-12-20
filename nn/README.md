@@ -1009,9 +1009,9 @@ binary built from main:
 - **E**, `--nn-stage-e DIR --nn-unpromoted` (union), with no review: a
   page the networks alone read is held for want of one; those pages again
   with `--vlm-audit --local-review DIR`, as a review would decide them;
-- **N**, the networks alone: E's own read before the templates' blocks
-  are added (the manifest's `nn_stage_e.check.networks_grid`), measured,
-  never published;
+- **N**, the networks alone: E's own blocks before the templates' are
+  added and before the stamp rule (the manifest's
+  `nn_stage_e.check.networks_grid`), measured, never published;
 
 and T0, milestone 3's teacher, as the fixed reference.
 
