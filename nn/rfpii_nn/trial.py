@@ -375,13 +375,14 @@ def _page_measures(c, o, grids, page, labels, pen):
             for n in readers:
                 inc(c, "chars", b["class"], n, "chars")
                 inc(c, "chars", b["class"], n, "hidden", by=int(hid[n]))
-            if "p" in hid and "e" in hid:
-                inc(c, "chars", b["class"], "on_both_p_e", "chars")
-                inc(c, "chars", b["class"], "on_both_p_e", "p_not_e", by=int(hid["p"] and not hid["e"]))
-                inc(c, "chars", b["class"], "on_both_p_e", "e_not_p", by=int(hid["e"] and not hid["p"]))
-            if "p" in hid and "n" in hid:
-                inc(c, "chars", b["class"], "on_both_p_n", "chars")
-                inc(c, "chars", b["class"], "on_both_p_n", "p_not_n", by=int(hid["p"] and not hid["n"]))
+            for z in ("e", "n"):
+                if "p" in hid and z in hid:
+                    d = c.setdefault("chars", {}).setdefault(b["class"], {}).setdefault("on_both_p_" + z, {})
+                    inc(d, "chars")
+                    inc(d, "p_hidden", by=int(hid["p"]))
+                    inc(d, z + "_hidden", by=int(hid[z]))
+                    inc(d, "p_not_" + z, by=int(hid["p"] and not hid[z]))
+                    inc(d, z + "_not_p", by=int(hid[z] and not hid["p"]))
     # results regions: P's protected regions (or the truth's), E's own (M2's)
     regions = []
     if gold:
@@ -680,13 +681,22 @@ def review_page(key):
                 inc(c, "plant", n, "by_way", w, "found", by=1 if hit else 0)
     # on the pages both publish: what the reviewer finds on one that the other hides
     if "p" in finds and "e" in finds and grids["p"].shape == grids["e"].shape:
+        inc(c, "r1_both", "pages")
+        for a in ("p", "e"):
+            inc(c, "r1_both", a + "_pages_with_finds", by=1 if finds[a] else 0)
+            inc(c, "r1_both", a + "_finds", by=len(finds[a]))
         for a, b in (("p", "e"), ("e", "p")):
             for x in finds[a]:
                 d = c.setdefault("r1_cross", {}).setdefault(a + "_finds", {})
                 inc(d, "finds")
-                px, gl = review.writing(ink_rules, grids[b], x["box"])
-                inc(d, "writing_hidden_on_" + b, by=0 if review.shows(x["class"], px, gl, x["box"]) else 1)
                 inc(d, "also_found_on_" + b, by=1 if review.found(x["box"], [y["box"] for y in finds[b]]) else 0)
+                # writing the rules read in the find's box, on this page and on the other's
+                px, gl = review.writing(ink_rules, grids[a], x["box"])
+                if not review.shows(x["class"], px, gl, x["box"]):
+                    continue
+                inc(d, "writing_shows")
+                px, gl = review.writing(ink_rules, grids[b], x["box"])
+                inc(d, "writing_shows_hidden_on_" + b, by=0 if review.shows(x["class"], px, gl, x["box"]) else 1)
     return c
 
 
