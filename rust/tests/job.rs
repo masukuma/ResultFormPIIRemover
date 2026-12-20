@@ -554,3 +554,44 @@ fn a_held_view_sent_abroad_is_recorded_even_when_the_reply_is_unreadable() {
     assert!(!transfers.iter().any(|t| t["purpose"] == "locating the fields of a held page"));
     canaries(&root, &h);
 }
+
+#[test]
+fn a_job_reviewed_locally_counts_its_random_sample() {
+    // Stage C (NEURAL.md §7): the local reviewer is the job's review, with no
+    // vision model named. The pages below the risk threshold are its random
+    // sample (all of them, a group this small), and the release gate's
+    // leak-rate bound reads how many it reviewed and found leaking. Needs the
+    // weights, which are not in git: runs when RFPII_NN_MODELS names a model
+    // folder holding R1, as tests/nn_golden.rs does, and says so when not.
+    let Some(models) = std::env::var_os("RFPII_NN_MODELS").map(PathBuf::from) else {
+        eprintln!("skipped: RFPII_NN_MODELS is not set (the weights are not in git)");
+        return;
+    };
+    if !models.join("r1.onnx").exists() {
+        eprintln!("skipped: no r1.onnx in {}", models.display());
+        return;
+    }
+    let root = tmpdir("job-local-review");
+    let job = job_setup(&root, &format!("dpia: {{reference: ODPC/DPIA/2026/5, status: approved}}\nnetworks: {{models: \"{}\", local_review: true, unpromoted: true}}\n", models.display()));
+    let (rc, out) = rfpii(&["job", s(&job)]);
+    assert!(rc == 0 || rc == 2, "{}", out);
+    let r = read(&root.join("out/report.json"));
+    let g = &r["groups"][0];
+    let lr = &g["leak_rate"];
+    let (population, sampled, leaks) = (lr["population"].as_u64().unwrap(), lr["sampled"].as_u64().unwrap(), lr["leaks"].as_u64().unwrap());
+    assert!(population > 0, "no page below the risk threshold to sample: {}", g);
+    assert_eq!(sampled, population, "{}", lr);
+    // each of them reviewed by the local reviewer (in the pilot or in QA),
+    // the sample's decision in the journal
+    let reviews = events(&root, "tool").iter().filter(|e| e["tool"] == "local review").count() as u64;
+    assert!(reviews >= sampled, "{} local reviews, {} sampled", reviews, sampled);
+    let said = format!("{} of {} pages reviewed at random, {} with leaks", sampled, population, leaks);
+    assert!(events(&root, "decision").iter().any(|e| e["phase"] == "qa" && e["choice"] == "sample" && e["reasons"][0] == said.as_str()), "{}", said);
+    // the gate's condition 4 reads the count; nothing went to a model
+    let c4 = g["gate"].as_array().unwrap().iter().find(|c| c["condition"].as_str().unwrap().starts_with("4.")).unwrap();
+    if c4["ok"] == false {
+        let why = c4["why"].as_str().unwrap();
+        assert!(why.starts_with("leaks not fixed") || why.starts_with(&format!("{} of {} pages reviewed at random", sampled, population)), "{}", c4);
+    }
+    assert!(events(&root, "model").is_empty());
+}
