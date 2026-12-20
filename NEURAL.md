@@ -162,6 +162,18 @@ and boundaries, and the tiles whose hash is the same. Each thread keeps its
 sessions of up to three sets of models (stage D's and the review's
 alternate page by page).
 
+As built (milestone 6, §12): stage E (`redact --nn-stage-e DIR`, or a job
+file's `networks: {primary: true}`) runs M1 to M4 on every page and masks
+it from what they read, through stage D's masking and gates; the
+templates' pass runs beside it with a seed of its own, and its blocks are
+the check (§7). The manifest records both: `nn_stage_e.read` (as stage D's)
+and `nn_stage_e.check` (whether the templates read the page, their blocks,
+the networks' own blocks before the templates' were added, the flagged
+misses by kind, the policy that settled them). `verify --rerun` masks the
+page again from the recorded read and runs the templates' pass again from
+its seed, so it reproduces both and their union without a network;
+`verify --reinfer` is as at D.
+
 ## 5. Weight-space programming
 
 **What it is.** A language model is given a network's raw weights, as
@@ -444,10 +456,21 @@ would do the most harm at the stage it guards:
   (stage B drops any box the protected-region gate would refuse) and is
   reported as collateral;
 - **kind 3, from stage D** (M1 classifies held pages): a wrong page class,
-  turn, stamp or region, under 0.5% of pages;
+  turn, stamp or region, under 0.5% of pages. A stamp counts only where
+  the stage would lose it: one neither M2 nor the stage's own stamp finder
+  (the rings `held::stage_stamps` finds, as stages D and E run it) places
+  (the owner's decision of 19 December 2026; `disagree.py --stage-stamps`,
+  `stage_d.py`'s stamps on what the stage publishes). A stamp M2 misses
+  and the finder places is still reported, by kind and page, but does not
+  count;
 - **kinds 2 and 4, at stage E** (a miss is a leak): misses. The
   same-results test asks for teacher-mask recall 1.0, so none may be
-  flagged; they don't count before E, since B to D can only add;
+  flagged; they don't count before E, since B to D can only add. At E
+  they are also found live, on every page the templates read: each block
+  the templates black and the networks don't is a flagged miss, kind 2
+  where no block of the networks' own touches its region (a field missed),
+  kind 4 where one does (a mask cut short), recorded in the manifest
+  (`nn_stage_e.check`);
 - **at every stage**, the share of fields with a flagged disagreement of a
   kind the stage counts must be under 0.5%, §6's stopping rule, and no
   higher than the previous round's on the same pages.
@@ -549,13 +572,30 @@ find and repair faults but cannot certify a network (§5). Stage E also
 needs every shortcut test (§5) passed, and every flag of the reading
 either tested and dismissed or fixed.
 
+As built (milestone 6; `promote --stage-e`): E's gate is D's over at least
+5,000 degraded pages, scored against the teacher on what stage E publishes
+(its networks and the templates' check together), with the stamps under
+the owner's rule; synthetic held-like pages at field recall 1.0; at least
+199 leaks planted on stage E's own output, all found; §6.2's targets; no
+flagged miss of kind 2 or 4 in the round's report; the shortcut tests
+(`rfpii_nn.shortcuts`: the QR code, the header, the page border and the
+stamps covered on the gold set's synthetic pages, and a county no round
+trained on); the reading of the programmable parts (`rfpii_nn.reading`),
+every claim tested and dismissed or a fault; and a full round of live
+sampling: a job (HARNESS.md §8) with stage E, its risk-ranked pages and
+its random leak-rate sample reviewed, the leak rate bounded in every
+group. In the lab the job's review is the local reviewer (nothing leaves
+the machine); in the product it is the cloud review unless the local
+reviewer is at C, so the lab's round tests the networks and the job, not
+the cloud reviewer on these pages.
+
 | Stage | The network… | Can it hide less than today? |
 |---|---|---|
 | **A. Shadow** | runs beside the pipeline; its answers are recorded, compared, and used for nothing | no |
 | **B. Second opinion** | adds masks where it finds a field the pipeline left visible: the union of both, never less | no: it can only add |
 | **C. Local reviewer** | replaces the cloud review in `--vlm-audit` and the job's QA (find, then check, on crops): no model calls, no transfers abroad | no: the review only adds masks; the job's leak-rate sample stays |
 | **D. Held pages** | classifies held pages (M1), locates their fields (M2), gives their ink (M3) and splits their numbers (M4), locally; such pages publish only through every gate and are always reviewed (in a job by the cloud review, unless the local reviewer is at C) | no: they were held |
-| **E. Primary reader** | M1 picks the form, M2 places the fields, M3 gives the ink, M4 the characters; templates and OCR become checks against it | yes: from here a student miss is a leak, so this stage needs the strictest gate (teacher-mask recall 1.0 over at least 5,000 degraded pages, the owner's degraded-copy test, and a full round of live sampling) |
+| **E. Primary reader** | M1 picks the form, M2 places the fields, M3 gives the ink, M4 the characters; templates and OCR become checks against it: a block they black and the networks don't is a flagged miss, masked too (`union`, the default) or the page held (`hold`); a page they can't read is the networks' alone, and always reviewed | yes: from here a student miss is a leak, so this stage needs the strictest gate (teacher-mask recall 1.0 over at least 5,000 degraded pages, the owner's degraded-copy test, and a full round of live sampling). As built, no page publishes with less hidden than the templates would hide where they read it; the risk is on the pages they can't read |
 
 Each gate also counts the round's flagged disagreements against the
 student, as §6.3 sets out (milestone 3's rule): from B, flagged kind-1
@@ -564,7 +604,8 @@ boxes as false finds (under 0.5% of the student's field boxes, and within
 (DESIGN.md's shape test) both take for one not counted: the owner's
 decision of 19 December 2026; every other addition counts, and every
 block the pipeline blacked stays black); from D, flagged page classes, turns, stamps
-and regions (under 0.5% of pages); at E, every flagged miss (kinds 2 and 4),
+and regions (under 0.5% of pages; a stamp only where neither M2 nor the
+stage's stamp finder places it, the owner's decision of 19 December 2026); at E, every flagged miss (kinds 2 and 4),
 of which there may be none; and at every stage, flagged disagreements of
 the kinds it counts under 0.5% of fields and no more than the round
 before.
@@ -667,6 +708,9 @@ templates stop being needed for new printings.
    review, with repair measured each round (§5).
 5. **M3 and M4, stage D:** held pages read locally.
 6. **Stage E:** primary reader, templates as checks.
+7. **Field trial and write-up:** the networks at the stage their gates
+   give, in jobs on new forms under HARNESS.md, with the round's
+   measures, and the write-up of what the design reached.
 
 Each milestone ends with its round's scores on the gold set, written up
 in this document as DESIGN.md does for the pipeline.
@@ -1869,6 +1913,450 @@ pages; stage D in `rfpii job` beyond its tests, since a job's review of
 real pages would be the cloud review, which the lab does not use; any look
 at what stage D publishes, which no one makes.
 
+### Milestone 6: stage E (the networks as primary reader) and round 4
+
+Built (19 December 2026), as nn/README.md describes ("Milestone 6"):
+
+- **Stage E** (`rust/src/held.rs`, `process.rs`; `redact --nn-stage-e
+  DIR`, the job file's `networks: {primary: true}`; off by default,
+  refused below E unless `--nn-unpromoted`): M1, M2, M3 and M4 read every
+  page and it is masked from what they read, through stage D's masking
+  and gates (§12, milestone 5). The templates and OCR read the page too,
+  with a seed of their own, as a check: each 8×8 block they black and the
+  networks don't is a flagged miss, kind 2 where no block of the networks'
+  own touches its region (a field the networks missed), kind 4 where one
+  does (a mask cut short). By default (`--nn-stage-e-misses union`) those
+  blocks are masked too, the page going on through every gate, and the
+  manifest records them; with `hold` the page is held. The results regions
+  the templates protect are protected too, and after the stamp rule every
+  block the templates black must still be black or the page is held: no
+  page is published with less hidden than the templates would hide where
+  they read it. A page the templates can't read (no alignment, a leak
+  check failed, a label not found) is decided by the networks alone, as
+  at D, and always reviewed: in `redact` by its review, in a job by the
+  job's review (the cloud review unless the local reviewer is at C). The
+  manifest records the read and the check (`nn_stage_e`: whether the
+  templates read the page, their blocks, the networks' own blocks, the
+  flagged misses by kind, the policy), the settings and ledger the models
+  and the policy; `verify --rerun` reproduces the networks' read, the
+  templates' pass and their union, `--reinfer` runs the models again.
+- **`verify` without the original** checked every channel of a blacked
+  JPEG block; the edit blackens luma and greys only the chroma blocks
+  wholly masked, so on colour photos a black block at a mask's edge can
+  carry a tint, and every such page failed, and with it the job's crops
+  for its review. It now checks luma there (VERIFYING.md). Found running
+  stage E in a job; it affected any job with a review of colour pages.
+- **The owner's stamp rule** (§13; `disagree.py --stage-stamps`,
+  `stage_d.py`, `promote --stamp-rule`): a stamp counts against D or E as
+  a flagged kind 3 only where neither M2 nor the stage's own stamp finder
+  places it. `rfpii dataset stamps` lists the finder's rings on a
+  dataset's pages, so a shadow report can be scored under the rule and an
+  earlier one rescored (`--rescore`).
+- **The gate for E** (`stage_d.py --pages-needed 5000`, `merge`;
+  `promote --stage-e`): D's degraded-copy tests over at least 5,000 pages,
+  scored batch by batch and merged (each batch's copies and outputs then
+  deleted), with stage E's own measures beside (the networks' recall
+  before the templates' blocks are added; flagged misses by kind); no
+  flagged miss of kind 2 or 4; the shortcut tests; the weight reading;
+  and a round of live sampling (a job, HARNESS.md §8; `rfpii_nn/live.py`
+  reads the job's report as counts).
+- **Shortcut tests** (`rfpii_nn/shortcuts.py`), every round: the QR code,
+  the header, the page border and the stamps covered with paper on the
+  gold set's synthetic pages (fields under the cover not counted), the
+  drop in field recall and in M1's answers measured; and a county kept
+  out of M1's and M2's training (`train.py --hold-out-county`) against the
+  held-out constituencies (`disagree.py --held-out-county`).
+- **The weight reading** (`rfpii_nn/reading.py`): the programmable parts
+  (M1's three heads, M2's `hm_out`, M3's head, M4 whole) printed with
+  their statistics for the local language model, which makes claims (an
+  output ignores or relies on an input, an outlier, a shortcut); each is
+  tested (a shortcut claim by the shortcut tests, an input claim by the
+  weights, an outlier by the statistics) and dismissed or kept as a fault.
+- **Round 4's data and tools**: M3 trained on from a version (`--init`)
+  with real pen it can trust (the ink under the signature masks the
+  teacher blacked, labelled sure pen); M4 from S_3; 800 synthetic pages of
+  the printings M1 confuses, 600 more held-like pages and 1,500 degraded
+  copies of training pages (cached with their moved labels, then
+  deleted).
+
+Results (19 and 20 December 2026). Every real page stayed on the instance;
+the local language model ran there; outputs, page images and degraded
+copies were deleted by exact path once measured, the counts kept.
+
+**Round 4** (`nn/recipes/m1-r4.json`, `m2-r4.json`; `nn/cards/m1-s4.md`,
+`m2-s4.md`): M1 from S_1 and M2 from S_3, on round 3's pages and 1,500
+degraded copies of training constituencies' published pages (their moved
+labels cached, the copies deleted), 600 more synthetic held-like pages and
+800 synthetic pages of the printings M1 confused; one county kept out of
+both (9,401 training pages, 6,064 real; M1 1,762 steps in 23 minutes, M2
+2,400 steps in 80).
+
+| | S_0 | S_2 | S_3 | **S_4** | needed |
+|---|---|---|---|---|---|
+| signature recall (precision), gold set, T0's published pages | 0.920 | 0.957 (0.940) | 0.965 (0.953) | **0.960** (0.973) | ≥ T0's 0.940 |
+| ID recall | 0.963 | 0.986 | 0.976 | **0.979** (0.985) | ≥ 0.99 |
+| phone recall | 0.957 | 0.977 | 0.975 | **0.985** (0.949) | ≥ 0.99 |
+| Form 34A pages: signature / ID / phone | | 0.947 / 0.971 / 0.936 | 0.952 / 0.957 / 0.936 | 0.939 / 0.957 / 0.952 | |
+| page class and turn (M1: S_0, S_1, S_1, **S_4**) | 0.960 | 0.980 | 0.980 | **0.993** (2 wrong of 300) | ≥ 0.995 |
+| names touched / results regions touched | 11 / 0 | 9 / 0 | 8 / 0 | **4** / 0 | ≤ T0's 2 / 0 |
+| reference set (real), against T0: signature / ID / phone | 0.729 / 0.878 / 0.858 | 0.766 / 0.880 / 0.863 | 0.764 / 0.880 / 0.866 | 0.741 / 0.870 / 0.867 | |
+| corpus: T0's fields found | 0.812 | 0.826 | 0.827 | 0.812 | |
+| T0's blacked blocks in its field boxes | 0.84 | 0.844 | 0.846 | 0.839 | |
+| flagged kind 1 / 2 / 3 / 4 | 232 / 8,639 / 435 / 3,786 | 103 / 8,492 / 314 / 3,301 | 117 / 8,433 / 352 / 3,286 | 57 / 8,698 / 281 / 3,980 | |
+| flagged share of fields (B and C's kinds) | | 0.123% | 0.140% | **0.068%** | < 0.5%, ≤ the round before |
+| pages past §0's margin, agreed signatures exempt (without) | | 14 (134) | 10 (178) | 10 (92) | 0 |
+| time a page, M1 and M2 (median) | | 0.24 s | 0.23 s | 0.24 s | < 2 s |
+
+M1's validation pages (856 at four turns): printing 0.998, turn 0.996,
+kind 1.0 (S_1: 0.992, 0.994, 1.0); on the reference set it names T0's
+printing and turn on all 247 pages. M2's validation recall: signature
+0.815, ID 0.910, phone 0.914 (S_3: 0.810, 0.897, 0.896). The comments box
+holds 77 signatures both readings take for one (S_3: 167), 32 only the
+model does (88) and none only the rules do (2). Repeatable: 500 pages
+read again, the same boxes.
+
+What round 4 bought: M1 a third of the way to the target (2 pages wrong
+where S_1 had 6), phones up a point, names touched halved, kind 1 halved;
+what it cost: the real pages moved the other way (T0's fields found
+0.827 → 0.812, the reference set's signatures 0.764 → 0.741), the
+degraded copies pulling M2 toward pages that look held and away from the
+clean scans most of the corpus is. No target that failed in round 3
+passes in round 4.
+
+**The owner's stamp rule on milestone 5's reports** (`disagree.py
+--rescore` with the stage's stamp finder over all 7,000 pages): of the
+stamps M2 misses and the report flags, the finder places about half.
+
+| | S_2 | S_3 | S_4 |
+|---|---|---|---|
+| stamps M2 misses, flagged | 294 | 331 | 250 |
+| placed by the stage's stamp finder (kept clear on what D or E publishes) | 148 | 167 | 116 |
+| real misses (pages) | 146 (137) | 164 (155) | 134 (125) |
+| found as a ring / as text / near a mask: placed by the finder | 146 of 188 / 0 of 83 / 2 of 23 | 165 of 207 / 0 of 99 / 2 of 25 | 115 of 151 / 0 of 79 / 1 of 20 |
+| kind 3 share of pages, every stamp counted | 5.41% | 6.07% | 4.84% |
+| **kind 3 share of pages, real misses only** (D's limit 0.5%) | **2.86%** | **3.19%** | **2.84%** |
+
+The rule halves the count and D's flagged rule still fails, by six times:
+the finder finds rings, and a third of what M2 misses is a stamp the
+report found as text (a stamp's words with no ring), none of which the
+finder places.
+
+**M3, round 4, and its repair confirmed** (`nn/recipes/m3-r4.json`,
+`nn/cards/m3-s4.md`; §5): M3 trained 900 steps (21 minutes) on 8,392
+tiles (4,552 synthetic, 3,840 real, of which 1,972 carry the new real
+label: the ink under a signature mask the teacher blacked, called pen
+where the rules don't call it a printed rule, as sure as a synthetic
+pixel), twice: from S_3' (milestone 5's repaired head) and, as the
+control, from S_3. The repair is kept only if the round trained from it
+still does its fault (pen on a printed rule) at least as well as S_3' did
+and as the control, and is no worse than the control on real and
+synthetic pen, all within 0.005.
+
+| | S_3 | S_3' (repaired) | S_4n (from S_3) | **S_4** (from S_3') |
+|---|---|---|---|---|
+| pen on a printed rule marked pen (the fault), synthetic | 0.447 | 0.474 | 0.472 | **0.486** |
+| printed rule pixels marked pen | 0.002 | 0.003 | 0.002 | 0.003 |
+| pen, IoU, synthetic | 0.549 | 0.543 | 0.554 | 0.550 |
+| stamp ink, IoU, synthetic | 0.368 | 0.368 | 0.523 | 0.530 |
+| pen under a stamp marked pen, synthetic | 0.869 | 0.884 | 0.765 | 0.770 |
+| faint pen marked pen, synthetic | 0.736 | 0.740 | 0.749 | 0.753 |
+| **real writing off the printing marked pen, IoU** | **0.144** | 0.146 | 0.233 | **0.235** |
+| real pen under the teacher's signature masks, IoU (the pipeline's dark ink there: 0.598) | 0.240 | 0.245 | 0.400 | 0.400 |
+| real dark ink, IoU / rule lines marked print | 0.903 / 0.964 | 0.903 / 0.964 | 0.910 / 0.977 | 0.907 / 0.971 |
+| a whole page, one thread (median; budget 2 s) | 3.47 s | 3.58 s | 3.51 s | 3.45 s |
+
+The repair is confirmed: a training round on, the version trained from it
+still has its fault fixed better than the control (0.486 against 0.472),
+and within 0.005 of it everywhere else. S_4 of M3 is the one from S_3'. The real
+label did what milestone 5 asked of it: real pen IoU from 0.144 to 0.235,
+and under the teacher's signature masks from 0.240 to 0.400; it is still
+under the pipeline's dark ink there (0.598), which doesn't tell print from
+pen at all, so M3 is now finding pen on real pages, not yet most of it.
+Stamp ink improved by half (0.368 → 0.530) at some cost to pen under a
+stamp (0.869 → 0.770).
+
+**M4, round 4** (`nn/recipes/m4-r4.json`, `nn/cards/m4-s4.md`): from S_3,
+40,000 steps (20 minutes) on 24,313 strips (10,112 synthetic, 400 more
+full-size Form 34A pages; 14,201 real, weighted 0.3). Exact count on the
+gold set's 1,390 numbers 0.923 (S_3: 0.913; IDs 0.918, phones 0.932),
+boundaries within 4 px 0.865 (0.860); on the numbers T0 split itself, M4's
+count is exact on 0.953 of the IDs and 0.961 of the phones (T0's: 0.939,
+0.961). The target (0.98) is not met; the gain is a point a round. On the
+numbers the teacher hid whole, M4 gives a count the rules can mask by on
+107 IDs and 36 phones, and on those the rules' choice meets the job's
+setting every time (143 of 143).
+
+**M2's repair, round 4** (§5; `m2wsp`, the local language model): the
+fault, S_4's 54 flagged kind-1 signature boxes (writing in the comments
+box read as a signature; 46 pages, 150 pages beside them to guard
+against regressions). Twenty tries in 46 minutes: no edit passed. Every
+edit that fixed some of the fault (lowering the signature bias or raising
+its threshold fixes up to 27 of 54) lost agreed signatures elsewhere (5 to
+137); every edit that lost none fixed none or made new boxes. There is no
+S_4' to confirm. (The same fault is half what it was: S_3's report
+flagged 117 kind-1 boxes, S_4's 57, by training alone.)
+
+**Stage E on degraded copies** (the gate's main test; `rfpii redact
+--nn-stage-e` with S_4, the local review as the run's review, `--full-ids
+--full-phones`; `rfpii_nn.stage_d --pages-needed 5000`): the teacher's
+published pages of untrained constituencies, degraded as held pages are
+(photographed, turned, folded, blurred, faint) with the teacher's masks
+moved with them: milestone 5's 885 (the same lists and seeds) and the
+4,482 the teacher published of the six fresh batches T0 read for this
+milestone (5,400 pages; the batches' page
+images deleted after scoring). Stage D with S_4 on milestone 5's 885 for
+comparison.
+
+| | stage E, S_4 | stage D, S_4 (885) | stage D, S_3 (885, milestone 5) | needed for E |
+|---|---|---|---|---|
+| degraded copies: published / read | 4,101 / 5,367 | 683 / 885 | 706 / 885 | ≥ 5,000 published |
+| held: a mask would touch a results region / the review still finds PII / other | 1,224 / 31 / 11 | | 171 / 8 | |
+| pages the templates read / the networks decided alone | 3,375 / 726 | (all alone) | (all alone) | |
+| the teacher's blacked blocks black on what the stage publishes | 0.881 (2,762,495 of 3,134,889) | 0.835 | 0.833 | 1.0 |
+| the same, the networks' own blocks before the templates' are added | 0.847 | | | |
+| published pages with none missed | 193 | 12 | 5 | all |
+| the teacher's fields: all covered / partly / missed whole | 0.762 / 0.169 / 0.069 | 0.716 (all covered) | 0.692 | |
+| fields missed whole: signatures / IDs / phones | 2,588 / 842 / 583 | | | |
+| published pages where a results region lost a block | 2 | 0 | 3 | 0 |
+| stamps M2 misses / real misses, the owner's rule (pages) | 743 / 624 (595, 14.5%) | 115 / 101 (96, 14.1%) | 260 / 239 (211, 29.9%) | under 0.5% of pages |
+| flagged misses found live: pages / kind 2 regions / kind 4 regions | 3,216 / 4,569 / 8,559 | | | none |
+| synthetic held-like pages (200): published / field recall | 137 / 0.926 (0.939 with stamp-kept ink) | 138 / 0.914 | 137 / 0.917 | 1.0 |
+| leaks planted on the stage's output: found by the local review | 1,084 of 1,412 (0.768) | 682 of 866 (0.788) | 708 of 906 (0.781) | all, ≥ 199 |
+| the same, by its find step | 1,251 | 789 | 818 | |
+| time a document, the whole run (4 workers) | 2.7 s (the templates' pass 5.6 s a page, M1 to M4 1.0 s, medians) | 0.68 s (S_3 again: 0.63 s) | | |
+
+Where E publishes, the union with the templates lifts the networks'
+recall from 0.847 to 0.881; it is still a long way from every block. Of the blocks left, a
+sixth lie next to a block E blacked (a mask cut short) and the rest away
+from any (a field not found); signatures are two thirds of the fields
+missed whole. The templates read 82% of the degraded pages; on those the
+union cannot hide less than the templates, but a degraded copy read by
+the templates is not the original read by the teacher, and the templates
+themselves leave blocks there. The 726 pages the networks decide alone
+are each reviewed (the local review in the lab; the job's review in a
+job). Each degradation costs about the same (published pages with a
+block missed: photographed 2,327 of 2,443, folded 2,017 of 2,120, turned
+1,422 of 1,472).
+
+Stage D with S_4 against S_3 on the same 885: a little more covered
+(0.835 against 0.833), more pages whole (12 against 5), no results region
+touched (3), half the real stamp misses; milestone 5's S_2 and S_3 runs
+were reproduced exactly (700 and 706 published, 0.831 and 0.833).
+
+**D's stamps under the owner's rule.** On degraded copies the stage's
+stamp finder places few of the stamps M2 misses (S_2: 26 of 238; S_3: 21
+of 260; S_4: 14 of 115): the rings it looks for are hard to find on a
+photographed or faded page. So the owner's rule changes the degraded
+test's count little (S_3: 31.9% of pages → 29.9%; S_2: 29.4% → 27.0%),
+where it halves the shadow report's (above). D's flagged-stamp test fails
+under the rule on S_2, S_3 and S_4 alike.
+
+**Stage E against T0 on the same pages** (each run as the product would
+run it, with the default number policy):
+
+| | T0 | stage E (S_4) |
+|---|---|---|
+| batch 00's 900 real originals: published / held | 728 / 172 | 820 / 80 |
+| published by both / by T0 only / by E only / by neither | 673 / 55 / 147 / 25 | |
+| pages the templates read / the networks decided alone (E's published) | | 674 / 146 |
+| blocks blacked (all published pages) | 687,905 | 1,757,348 |
+| on the 673 pages both publish: blocks blacked | 629,627 | 1,449,334 |
+| ID numbers: hidden whole / characters hidden of those split | 72 / 7,731 of 19,782 | 920 / 7,784 of 15,026 |
+| phone numbers: hidden whole / digits hidden of those split | 55 / 7,650 of 24,568 | 1,507 / 6,683 of 15,232 |
+| flagged misses found live on its published pages: pages / kind 2 / kind 4 regions | | 662 / 864 / 2,693 |
+| time a page (4 workers) | 1.6 s | 2.8 s |
+| gold set's 300 synthetic pages: published / held | 197 / 103 | 234 / 66 |
+| fields with writing still showing (the review's test): signatures / IDs / phones | 827 / 437 / 8 of 2,584 | 188 / 309 / 8 of 3,072 |
+| names touched (of those on its published pages) / results regions touched | 2 of 785 / 0 | **48 of 969** / 0 |
+| time a page (the gold set) | 4.3 s | 4.5 s |
+
+What this says. E publishes more than T0 (820 against 728 of 900): the
+147 pages T0 held and E publishes are, all but one, pages the templates
+can't read, which E's networks read alone and the review checks. It blacks two and a
+half times as many blocks: its masks are the networks' boxes filled over
+the ink M3 finds, wider than a template's zone, and it hides a number
+whole where M4's count is not one the rules know (a third of the IDs and
+half the phones, against T0's 2 to 3%). On the gold set, where the truth is
+known, that leaves far fewer signatures with writing showing than T0 does
+(188 against 827; the IDs are mostly the policy's three hidden characters
+leaving the rest, as it means to), and touches far more names: 48 of 969
+against T0's 2 of 785. The names are what §0's collateral test keeps
+readable (with the results); on its own masks E would fail it.
+
+T0's blocks on real pages are not a fixed truth to measure E by: the
+number rule hides three characters chosen with a seed drawn per document
+(DESIGN.md), and the comments box's policy has changed since T0. On the
+673 pages both publish E blacks 0.969 of T0's blocks; the pipeline as
+built today, run alone on the same originals, blacks 0.889 of them; and E
+blacks 0.970 of today's pipeline's, every one of those pages read by E's
+templates too. What E leaves of the pipeline's blocks there is where its
+own templates' pass, with its own seed, chose other characters to hide.
+
+**The gates, round 4** (§7; `promote --stage-d --stage-e`, under the
+owner's stamp rule; every test above, read as the gate reads it):
+
+| check | stage E, S_4 | stage D, S_4 | needed |
+|---|---|---|---|
+| §6.2's targets, the gold set | fail (IDs 0.979, phones 0.985, class and turn 0.993, names touched 4) | fail (the same) | all |
+| the flagged rule, all pages: kind 1 / pages past the margin | 0.08% pass / 10 fail | 0.08% pass / 10 fail | < 0.5% / 0 |
+| kind 3 (stamps, real misses only) | 2.84% of pages fail | 2.84% fail | < 0.5% |
+| kinds 2 and 4 in the round's report | 12,678 regions, 15.2% of fields: fail | (not counted for D) | none |
+| the same rules, untrained constituencies' pages | kind 3 2.90% fail; kinds 2 and 4 2,805 fail | kind 3 2.90% fail | |
+| degraded copies: published, every block black, results regions | 4,101 of 5,367 fail; 0.881 fail; 2 pages fail | 683 of 885 pass; 0.835 fail; 0 pass | ≥ 5,000 (E), ≥ 600 (D); 1.0; 0 |
+| stamps M2 misses, real misses only (degraded copies) | 14.5% of pages fail | 14.1% fail | < 0.5% |
+| E's own check: flagged misses on its pages | 13,128 regions on 3,216 pages fail | | none |
+| synthetic held-like pages: field recall | 0.926 fail | 0.914 fail | 1.0 |
+| leaks planted on the stage's output | 1,084 of 1,412 fail | 682 of 866 fail | all, ≥ 199 |
+| the shortcut tests | fail (stamps) | | pass |
+| the weight reading | pass (17 dismissed, 18 untestable) | | pass |
+| a round of live sampling (the lab's: `rfpii job` on batch 00's 900 pages, the local reviewer as its review) | fail: 3 patterns open, the random sample not bounding the leak rate; nothing released | | pass |
+| **the stage** | **fail** | **fail** | |
+
+| check | S_3 | S_4 | needed |
+|---|---|---|---|
+| signature / ID / phone recall, gold set | 0.965 pass / 0.976 fail / 0.975 fail | 0.960 pass / 0.979 fail / 0.985 fail | ≥ 0.940 / 0.99 / 0.99 |
+| page class and turn | 0.980 fail | 0.993 fail | ≥ 0.995 |
+| names touched / results regions touched | 8 fail / 0 pass | 4 fail / 0 pass | ≤ 2 / 0 |
+| flagged share of fields; not more than the round before | 0.140% pass; > 0.123% fail | 0.068% pass; < 0.140% pass | < 0.5%; ≤ |
+| pages past §0's margin, agreed signatures exempt | 10 fail | 10 fail | 0 |
+| the same rules, untrained constituencies' pages | pass | pass | |
+| planted leaks found, stage B / stage C | 301 / 291 of 341 fail | 297 / 293 of 341 fail | all, ≥ 199 |
+| **stage B / stage C** | **fail / fail** | **fail / fail** | |
+
+**D's gate under the owner's stamp rule, S_2 and S_3 again** (milestone 5's
+runs, their degraded copies and shadow reports rescored; `--stamp-rule
+all` is the rule before it):
+
+| | S_2, owner's rule | S_2, every stamp | S_3, owner's rule | S_3, every stamp |
+|---|---|---|---|---|
+| kind 3, the round's report | 2.86% fail | 5.41% fail | 3.19% fail | 6.07% fail |
+| stamps on degraded copies (pages) | 27.0% fail | 29.4% fail | 29.9% fail | 31.9% fail |
+| the rest of D's gate | fail (as milestone 5) | fail | fail | fail |
+| **stage D** | **fail** | **fail** | **fail** | **fail** |
+
+**The round of live sampling** (`rfpii job`, HARNESS.md §8 and §9: stage E
+with S_4 primary, `local_review` and `unpromoted`, on batch 00's 900 real
+originals, as one group; 2 hours 17 minutes). The job published 777 pages
+and held 74; every page it published passed `verify` (777) and every
+`verify --rerun` it ran (510); nothing went to a cloud model (no request
+made, no held page sent). Its QA reviewed every published page one way or
+another (570 above the risk threshold, 138 the networks decided alone,
+each also run again, 63 in the random sample, 6 in the pilot), and the local
+reviewer made 798 findings: it finds something on 222 of 413 real redacted
+pages with nothing planted on them (S_4's review test), so three of a kind
+came quickly, the job wrote three patterns with their defects and
+quarantine, spot-masked and ran pages again, and the patterns stayed open.
+The group fails the release gate on two of its conditions (4, the random
+sample bounds the leak rate; 5, no pattern open) and nothing is released.
+That is a fail for E's live round. With a reviewer that finds something
+on half the clean pages, the pipeline alone would very likely fail it too
+(not run): the round measures the local reviewer in a job as much as
+stage E. The product would send the pages the networks decide
+alone, the risky pages and the sample to the cloud review, which is what
+this round leaves untested.
+
+No stage's whole gate passes, so nothing is registered above A: S_4's four
+versions are at stage A, and stages B to E stay off unless asked for,
+refused without `--nn-unpromoted`. The owner's rule halves kind 3 in the
+round's report but leaves it five to six times its limit, and changes the
+degraded test's count by two points: the stamps M2 misses on a held page
+are mostly ones the stage's finder misses too. (S_4 under the rule before
+the owner's: kind 3 4.84% of pages; stamps on degraded copies 15.8% of
+pages for D, 17.0% for E. Every gate fails the same way under either rule.)
+
+**What it means.** Stage E works as built: the networks read every page,
+the templates read where they can as a check with their own seed, and the
+page is published only through every gate a page the templates read goes
+through, with the check, M1's printing and the policy recorded in the
+manifest, and `verify --rerun` and `--reinfer` reproducing it (40 of 40,
+20 of 20; in the job, 510 of 510 reruns). Where the templates read, E
+hides at least what they hide; on the gold set it leaves the writing of
+far fewer signatures showing than T0 (188 against 827, of the 3,072 and
+2,584 fields on the pages each publishes) at the cost of names (48
+touched against 2). Where they don't, it publishes on the networks' word
+and the review's: 147 of batch 00's 900 real pages that T0 held, and 726
+of the degraded copies, every one reviewed. That word is not yet good
+enough. On degraded copies E leaves blocks of the teacher's on 95% of what
+it publishes; its own check flags thousands of misses; the review finds
+three quarters of the leaks planted on its output; the stamps shortcut
+test fails. Round 4 moved the networks a point or two where it was aimed
+(class and turn 0.980 → 0.993, phones 0.975 → 0.985, M3's real pen 0.144
+→ 0.235, M4's counts 0.913 → 0.923, kind 1 halved), and nowhere near the
+gates. Every stage stays at A; held pages stay held, or go to the cloud
+review as today.
+
+**What it would take to reach E**, plainly. Stage E as built never
+publishes a page with less hidden than the templates would hide where
+they read it, so the risk E adds is on the pages the templates can't read
+and on what the templates themselves miss on a page that looks held. The
+gate asks for more than that, and every part of it is far off:
+
+1. **Every block the teacher blacks, black.** On degraded copies E covers
+   0.881 of the teacher's blocks, and on 3,908 of the 4,101 pages it
+   publishes at least one is left. The networks alone cover 0.847; the
+   templates' check lifts that, but the templates on a degraded copy are
+   not the teacher on the original. Closing the gap is M2 finding every
+   field the teacher finds on a page that looks held (it finds 0.81 of
+   them on clean real pages today, and its boxes hold 0.85 of the
+   teacher's blocks on degraded ones), and M3 covering every stroke of
+   what it finds. Round 4 moved these by less than a point. At this rate E's recall target is not a matter of rounds of this
+   kind: it needs labels the teacher can't give (what a held page's fields
+   really are), more of the pages E fails on, or a stage E that holds what
+   the templates can't read instead of publishing it on the networks'
+   word.
+2. **§6.2's targets**, which no round has met: IDs and phones at 0.99
+   (S_4: 0.979, 0.985), page class and turn at 0.995 (0.993), names
+   touched no more than T0's 2 (4).
+3. **No flagged miss of kind 2 or 4**: 4,569 kind 2 and 8,559 kind 4 regions on E's degraded pages alone,
+   12,678 in the round's report. Counted as written, this asks the
+   networks to match the templates everywhere, which makes E the templates
+   again; whether only the misses on the pages the networks decide alone
+   count is the owner's (§13).
+4. **Every planted leak found** on E's output: the local reviewer finds
+   1,084 of 1,412. A page the networks alone decide is always reviewed, so the
+   review is E's last line; it is at C's level (0.86 on real pages), not
+   at 1.0.
+5. **The shortcut tests**: the stamps test fails (M1 names another
+   printing on 13 of 230 pages with the stamps covered).
+6. **5,000 degraded pages published**: 4,101 of 5,367 read; at this
+   publish rate a gate run needs about 6,600 pages read.
+7. **A round of live sampling with the job's review**: in the lab the
+   local reviewer, whose round fails (three patterns open, the leak rate
+   not bounded) because it finds something on most pages whatever
+   publishes them; in the product the cloud review, which no lab round
+   can stand in for (§13).
+
+**What milestone 7 (the field trial) should run.**
+
+1. The networks at the stage their gates give, and no higher: today stage
+   A for every version, so in a field trial the networks run in shadow
+   beside the pipeline and publish nothing. Every setting above A stays
+   off, and the job file does not set `unpromoted`.
+2. Jobs on new forms under HARNESS.md, as the product runs them: the
+   cloud review as the job's review (the owner's jobs, on forms the lab
+   hasn't seen), its pilot, its risk-ranked and random samples, its
+   patterns and quarantine. Beside each job, stage E in shadow: its read
+   and its check recorded, nothing published from it, so its flagged
+   misses, the pages it would publish that the templates hold, and its
+   recall against what the job publishes are measured on new forms.
+3. A round from each job: the pages the job publishes become a teacher
+   sample (§3, their provenance recorded); §6.2's measures on the gold set
+   and on that sample, the disagreement report under the owner's rules,
+   the shortcut tests and the reading, as every milestone has run them; a
+   version registered at a stage only when its gate passes.
+4. For D and E, rounds aimed at what fails here: real pages that look
+   held (degraded copies of published pages are the only real ones today),
+   the stamps M2 reads as text, the printings M1 still confuses, and the
+   stamp shortcut; the owner's answers to §13's open questions.
+5. The write-up of what the design reached against §0's same-results
+   test, stage by stage.
+
+**Not tested here:** the cloud review on any page stage E publishes (the
+lab never sends a real page abroad; a job's review here is the local
+reviewer); a person's look at any output; real Form 34B pages; real held
+pages as they are (only degraded copies of published ones); a county no
+version has ever seen (S_4 starts from versions that saw every county).
+
 ## 13. Open decisions
 
 Decided by the owner on 9 November 2026:
@@ -1919,19 +2407,50 @@ Decided by the owner on 19 December 2026:
   not grown by 1/r for a weaker reviewer. A page stage D publishes is
   reviewed by the job's review, which is the cloud review unless the local
   reviewer is at C.
+- **Stamps in the flagged rule of D and E** (the question milestone 5
+  left): **count only real misses.** A stamp counts against D or E as a
+  flagged kind 3 only when neither M2 nor the stage's own stamp finder
+  places it; one M2 misses and the finder places is kept clear on what the
+  stage publishes, and is reported but not counted (§6.3, §7; a parameter
+  of the gate, `--stamp-rule`, whose default is this rule).
 
-Still open: none of the questions milestone 4 left (§12, milestone 5).
-One from milestone 5:
+Still open (milestone 6; the safe choice is in force until the owner
+decides):
 
-- **Stamps in D's flagged rule** (§7, §6.3): a stamp the pipeline's rules
-  find and M2 misses is a flagged kind 3, and D counts kind 3 against the
-  student under 0.5% of pages; such stamps alone fail D (5.4% and 6.1% of
-  published pages for S_2 and S_3). Stage D puts the rules' stamps
-  through the stamp rule as well as M2's, so on a page it publishes such
-  a stamp is not lost. Whether D should count only the stamps stage D
-  itself would miss is the owner's to say; it would not change D's result
-  today, which fails on every other test of its gate too (§12, milestone
-  5).
+- **Kinds 2 and 4 at stage E.** §7 asks that no flagged miss of kind 2 or
+  4 be left in the round's report before E. With the union (the default),
+  a block the templates black and the networks don't is masked anyway on
+  every page the templates read; counted as written, the rule asks the
+  networks to match the templates everywhere, which makes stage E a copy
+  of the templates. The alternative: count only the misses on pages the
+  networks decide alone (the templates can't read them), where nothing
+  catches a miss but the review. The safe choice, in force: count them all.
+- **Union or hold at E.** On a page the templates read, a flagged miss is
+  masked (union, the default) or holds the page (hold). Union publishes
+  more and never hides less than the templates; hold publishes no page
+  the two readings disagree on. In force: union, with every page the
+  networks decide alone reviewed.
+- **Live sampling for E in the lab.** HARNESS.md's live sampling is a
+  job's review; the product's review of real pages is the cloud review,
+  which the lab may not use on real pages (nothing from them goes to a
+  cloud service). The lab's round runs the job with the local reviewer as
+  its review; whether that round counts for E's gate, or E waits for a
+  round with the cloud review on a job the owner runs, is the owner's. In
+  force: the gate reads the lab's round and records that its review was
+  the local reviewer. Milestone 6's round failed (three patterns open, the
+  leak rate not bounded), the local reviewer finding something on most
+  pages; with that reviewer no lab round is likely to pass, whatever the
+  networks do. No version has come near E's other tests, so it hasn't yet
+  decided anything.
+- **The county test.** Every county has constituencies in training, so
+  the untrained-county test keeps one county out of M1's and M2's round 4
+  only; S_4 starts from S_3 and S_1, which saw it. A clean test needs a
+  run from scratch without the county, or a county the corpus lacks.
+- **E's 5,000 pages: read or published.** The decision of 19 December
+  asks for degraded-copy tests "over at least 5,000 pages" for E. The gate
+  counts the pages E publishes (as D's counts its 600), the stricter
+  reading; at E's publish rate on degraded copies (76%) that means about
+  6,600 read. In force: published.
 
 ## Sources on weight-space programming
 
