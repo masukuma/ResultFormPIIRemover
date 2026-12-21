@@ -5,10 +5,11 @@ does the redaction, and how that network is brought, round by round, to
 give the same results the current pipeline gives, then better ones: by
 weight-space programming (a local language model reading and writing the
 network's weights directly, §5) where it works, and by training where it
-doesn't. This is a design; its first three milestones, the data, the
-weight-space tools with their first test, and M1 and M2 in the pipeline's
-shadow with the first disagreement report, are built (§12, "Where it
-stands").
+doesn't. This is a design; its seven milestones are built and run, to a
+field trial of stage E beside the templates on real pages no sample had
+drawn (§11, §12 "Where it stands"). No version has passed a gate above
+stage A: the networks run in shadow, and the templates remain the
+product's reader (§13).
 
 ## 0. Why, and what "the same results" means
 
@@ -683,7 +684,7 @@ templates stop being needed for new printings.
 1. **Data:** the dataset builder from manifests, the synthetic generator
    extended (also to redacted pages that say what still shows, for the
    local reviewer), the gold set planned (synthetic and reference), and a
-   read-only viewer of labelled pages.
+   read-only viewer of labelled pages. *Built (milestone 1).*
 2. **Weight-space tools and the first test of them:** the weight printer,
    probe, try and diff tools, the local language model, and M3's rule stem
    written from the pipeline's rules (§5, write). The test: over the
@@ -701,16 +702,26 @@ templates stop being needed for new printings.
    with exact Lab and a mean in its place this architecture reaches 0.59 on
    the training pages, so its threshold is below that, at 0.5, the usual
    bar for "the same region" (half of the union shared). A mask the pages
-   give nothing to find (no ink of that kind) can't pass.
+   give nothing to find (no ink of that kind) can't pass. *Built
+   (milestone 2): the stem written by hand from the rules passed for dark
+   ink and rules; the language model's stem and the trained one did not.*
 3. **M1 and M2, stage A:** shadow runs on the corpus, the first
-   disagreement report.
+   disagreement report. *Built (milestone 3); every version at A.*
 4. **Rounds to stage B and C:** the local reviewer replaces the cloud
-   review, with repair measured each round (§5).
-5. **M3 and M4, stage D:** held pages read locally.
-6. **Stage E:** primary reader, templates as checks.
+   review, with repair measured each round (§5). *Built (milestone 4);
+   neither gate passed.*
+5. **M3 and M4, stage D:** held pages read locally. *Built (milestone
+   5); the gate not passed.*
+6. **Stage E:** primary reader, templates as checks. *Built (milestone
+   6); the gate not passed.*
 7. **Field trial and write-up:** the networks at the stage their gates
    give, in jobs on new forms under HARNESS.md, with the round's
-   measures, and the write-up of what the design reached.
+   measures, and the write-up of what the design reached. As the owner
+   defined it on 19 December 2026: stage E run unpromoted, for
+   measurement only, beside the templates on a held-out real batch; leaks,
+   held forms, speed and cost reported; and a recommendation on whether to
+   retire the template path, put to the owner, not made. No training
+   round, nothing registered above stage A. *Done (milestone 7; §12, §13).*
 
 Each milestone ends with its round's scores on the gold set, written up
 in this document as DESIGN.md does for the pipeline.
@@ -2357,6 +2368,463 @@ reviewer); a person's look at any output; real Form 34B pages; real held
 pages as they are (only degraded copies of published ones); a county no
 version has ever seen (S_4 starts from versions that saw every county).
 
+### Milestone 7: the field trial
+
+Run on 20 December 2026, as the owner defined the milestone on 19
+December 2026 (§11.7): stage E run unpromoted, for measurement only,
+beside the templates on a held-out real batch; leaks, held forms, speed
+and cost reported; and a recommendation on the template path put to the
+owner, not made. No training round ran and nothing was registered above
+stage A; no setting or default of the product changed. Built, as
+nn/README.md describes ("Milestone 7"):
+
+- **The trial's measures** (`rfpii_nn/trial.py`): the readers' `redact`
+  runs of the same originals read side by side, counts only. `compare`:
+  pages published and held, held reasons grouped, how the outcomes cross;
+  on the pages two readers publish, the blocks each hides and how they
+  agree each way; what lies under the blocks one hides and another
+  doesn't (writing, by M3's pen or the rules' ink, inside or outside the
+  fields the templates read, or print and paper); the characters of the
+  templates' ID and phone fields each reader hides; the results regions
+  and stamp rings each touches; on the gold set, the fields whose writing
+  still shows and the names touched. `review`: the local reviewer on each
+  reader's published pages, leaks planted on each reader's output as
+  stage D's gate plants them, M2's names on the originals. `job`: a job's
+  report and journal counted. `merge`: batches added.
+- **One fix in `rfpii`** (`rust/src/job/run.rs`): a job whose review is
+  the local reviewer now counts its random sample, which the trial found
+  uncounted ("The job", below). The readers and the jobs ran on one
+  binary built from main at the start, before the fix; P with the seed
+  stage E's templates' pass uses (`--seed`), so that P's blocks on a page
+  are exactly the check E made there, which a preflight confirmed page by
+  page.
+
+**The batch.** The owner asked for every page of the held-out
+constituencies (validation and test) that no sample had drawn, or at
+least 1,500. Fewer were left than milestone 6 expected: of those 46
+constituencies' 7,247 polling stations, samples A and B and milestone 6's
+fresh batch had drawn 6,465 (milestone 6's estimate of about 1,800 left
+forgot A's and B's), and 12 of the constituencies had none left. So the
+trial reads two batches, reported apart:
+
+- **H**, held out: all 782 pages left, one a station (398 of validation
+  constituencies, 384 of test), from 34 constituencies in 21 counties,
+  12 to 86 pages a county (12, 13, 17, 19, 20, 20, 20, 22, 26, 33, 33, 37,
+  39, 42, 42, 44, 50, 60, 70, 77, 86). No version trained on any of their
+  constituencies.
+- **U**, unseen pages: 718 pages no sample had drawn, of 245 training
+  constituencies in 48 counties (1 to 56 a county, median 14), to bring
+  the trial to 1,500. New pages, but of constituencies the networks
+  trained on.
+
+The archive holds the 2022 Forms 34A only (46,172 files, every one of
+the one printing), so the probe of a new printing (up to 300 Forms 34A of
+another election) had nothing to run on and was not run.
+
+**The readers**, on the same originals, each a `redact --resume` run of
+the two batches with 4 workers:
+
+- **P, the templates**, the pipeline as the product runs it: templates
+  only, no network, no review.
+- **E, stage E**: `--nn-stage-e` with S_4's models and `--nn-unpromoted`,
+  the settings in force (misses union, every flagged miss counted, a page
+  the networks decide alone held when the run has no review). Those held
+  pages were then run again with the local reviewer as their review
+  (`--vlm-audit --local-review`, R1 at C's settings), as a job reviews
+  them. "E" below is the two together; "E, no review" is the first run
+  alone.
+- **N, the networks alone**: E's networks' own blocks, before the
+  templates' are added and before the stamp rule (the manifest's
+  `nn_stage_e.check.networks_grid`), on the pages E publishes after its
+  templates read them. Measured, never published.
+- **T0**, milestone 3's teacher binary, as the fixed reference.
+
+**Published and held.**
+
+| | T0 | P | E, no review | E |
+|---|---|---|---|---|
+| H, 782 pages: published / held | 645 / 137 | 645 / 137 | 608 / 174 | 734 / 48 |
+| U, 718 pages: published / held | 603 / 115 | 604 / 114 | 589 / 129 | 691 / 27 |
+| both, 1,500 pages: published / held | 1,248 / 252 | 1,249 / 251 (83.3%) | 1,197 / 303 (79.8%) | 1,425 / 75 (95.0%) |
+| published on the networks' word alone, reviewed | | | | 228 |
+| held: the networks decide alone, no review | | | 233 | |
+| held: a mask would touch a results region / M2 places none | 3 / – | 3 / – | 67 / 3 | 72 / 3 |
+
+P holds a page for the leak check (190: characters of a number left in a
+row after masking), a table whose rules it can't place (27: the agents'
+IDs 18, phones 8, signatures 1), a low alignment score (16), a weak
+match (14), a mask that would touch a results region (3) or a form that
+projects out of shape (1); T0 the same, with one leak check more. Of the
+233 pages E's networks decided alone, the review cleared 228; 5 stayed
+held (a mask would touch a results region).
+
+How the outcomes cross: T0 and P reach the same outcome on 1,497 of the
+1,500 pages. P and E both publish 1,197 and both hold 23. E publishes 228
+that P holds, every one on the networks' word and the review's (P held
+them for the leak check 171, alignment or match 28, a table 25, a results
+region 3, the projection 1); P publishes 52 that E holds (a mask of the
+networks' would touch a results region 50, M2 places no results region
+2).
+
+**On the 1,197 pages both publish** (every one read by E's templates
+too):
+
+| | P | E | N |
+|---|---|---|---|
+| blocks hidden | 1,085,977 | 2,393,692 (2.20 × P's) | 2,315,765 (2.13 ×) |
+| P's blocks hidden: share / pages with all of them | | 1.0 / 1,197 | 0.841 / 16 |
+| pages within §0's margin (at most 5% more blocks than P) | | 0 | 4 |
+| P's blocks left: E's flagged misses | | 0 (masked: the union) | 173,006 on 1,181 pages |
+| of them kind 2 (a field missed) / kind 4 (a mask cut short) | | | 1,698 regions, 114,646 blocks / 4,617 regions, 58,360 blocks |
+| ID characters hidden, of the 14,566 in the ID fields P reads | 6,786 (0.466) | 12,019 (0.825) | 11,693 (0.803); 199 of P's left |
+| phone characters hidden, of 16,728 | 6,989 (0.418) | 14,420 (0.862) | 14,340 (0.857); 33 of P's left |
+| numbers hidden whole: IDs / phones | 77 of 4,409 / 45 of 4,262 (its 1,249 pages) | 1,273 of 3,998 / 2,147 of 4,034 | |
+
+The two batches agree within a point on every row (E over P 2.21 on H
+and 2.20 on U; N's share of P's blocks 0.843 and 0.838; misses on 597 of
+608 pages and 584 of 589): the networks do no better on the new pages of
+constituencies they trained on than on constituencies they never saw.
+
+**What lies under the blocks one hides and the other doesn't** (writing:
+M3's pen, or dark ink outside the template's print as the rules see it,
+4 pixels or more in an 8×8 block; "P's fields": the fields P read, a
+block around):
+
+| | E, not P | N, not P | P, not N |
+|---|---|---|---|
+| blocks | 1,307,715 | 1,402,794 | 173,006 |
+| print or paper | 835,657 (0.64) | 877,459 (0.63) | 112,433 (0.65) |
+| writing, in P's fields | 398,011 | 419,312 | 53,975 |
+| writing, outside them (pages) | 74,047 (1,186) | 106,023 (1,187) | 6,598 (621) |
+| the writing seen by M3 and the rules / M3 only / the rules only | 201,671 / 61,306 / 209,081 | 230,711 / 71,654 / 222,970 | 8,766 / 2,745 / 49,062 |
+
+What E hides beyond P is two thirds print and paper. Of the writing under
+it, five sixths lies in the fields P reads, where the templates hide three
+characters of an ID, three of a phone's last six and a band through a
+signature, and the networks hide the field whole: the policy's
+difference, not a leak of P's. The rest, writing E hides outside every
+field P read (74,047 blocks, on all but 11 of the pages), is where a leak
+of P's could be; what it is (comments, writing near a field, a field the
+template doesn't have) no measure here says. What the networks leave of
+P's blocks (P, not N) is every one of E's flagged misses: a third of it
+over writing, nearly all in P's fields and most of it ink the rules see
+and M3 doesn't. In characters, the networks alone leave 199 of the 6,786
+ID characters P hides and 33 of its 6,989 phone digits. E masks them all
+(the union); a reader of the networks alone would not.
+
+**Regions, rings, names, `verify`.**
+
+- **Results regions**: none touched by any reader, by P's regions or by
+  M2's (on 1,249 pages of P's, 1,425 of E's). E holds the page instead
+  when a mask would touch one (72).
+- **Stamp rings** (§0: each kept as now): P keeps all 2,722 on its pages.
+  On the pages both publish E's blocks cross 710 of P's 2,610 rings: 702
+  only within E's own field bands across the stamp (the stamp rule's
+  lines, wider where the networks' fields are), and 8 outside them, where
+  E places the stamp a little smaller (its radius 0.86 to 1.0 of P's).
+  E's own rings are intact on every page (`verify`); which placing is
+  right, nothing here says. N is measured before the stamp rule, so its
+  rings say nothing.
+- **Names**: M2's names on the originals are touched by no reader (P 0 of
+  1,057, T0 0 of 1,056, E 0 of 1,224); for E that is M2 judging M2, and
+  says little. On the gold set, where the names are known: P 2 of 794, T0
+  2 of 785, E 34 of 993 (N 21 of 745). §6.2's collateral test (names and
+  results regions touched, no more than the teacher's 2 and 0) passes for
+  P and fails for E; milestone 6 found E at 48 of 969.
+- **`verify`** passes on every published page (P 1,249, E 1,197 and the
+  228 with the review); `verify --rerun` on 40 a batch reproduced every
+  one (P 80, E 80, E with the review 80), and `--reinfer` on 20 a batch
+  ran the networks again to the same read (40 and 40).
+
+**The gold set** (milestone 3's 300 synthetic pages, the truth known; T0's
+run of milestone 3 beside new runs of P and E). Published: T0 197, P 200,
+E 239 (183 read by its templates, 56 by the networks alone and the
+review). The test is stage D's: a field shows when 5 characters of an
+ID, 8 of a phone or 60 pixels of a signature are left visible. The
+templates' policy leaves 5 of an ID's 8 characters and the tops and
+bottoms of a signature by design, so for P and T0 only the phones test a
+leak: 13 of 577 show on P's pages, 8 of 569 on T0's, 6 of 705 on E's (N 3
+of 538). IDs and signatures showing, the policy's: P 455 of 948 and 842
+of 1,101; E 332 of 1,114 and 200 of 1,336. Stage D's field recall: P
+0.501, T0 0.508, E 0.830, N 0.832 (1.0 needed). Of the fields on pages
+both publish, writing shows on E's page and not P's on 2 (an ID and a
+phone, where E hides every block P hides), on P's and not E's on 816 (the
+policy's difference). No results region touched.
+
+**Leaks: what is a measure, and what only a candidate.**
+
+Measures, each against a truth:
+
+1. **Leaks planted on each reader's published pages** (as stage D's gate
+   plants them: a mask undone or cut back over writing), found by the
+   local reviewer: on P's pages 970 of 1,187 (0.817), on E's 1,479 of
+   1,812 (0.816; on the pages the networks decided alone 280 of 337).
+   Its find step (M2 at 0.15) reaches 1,077 and 1,585. This measures the
+   review, and it is the same on both readers' pages: a fifth of the
+   leaks are missed whichever reader made the page. The gate asks for
+   every one (at least 199).
+2. **The gold set**: phones showing (P 13, E 6), names touched (P 2, E
+   34), results regions (none); the truth is known, but the pages are
+   synthetic.
+3. **The networks against the templates' blocks** (P, not N): 173,006
+   blocks, 199 ID characters and 33 phone digits. A miss by §0's
+   definition, whatever lies under it.
+
+Candidates, with no truth to settle them:
+
+4. **The local reviewer's findings on the real pages**: something on 658
+   of P's 1,249 pages (signatures 843, IDs 70, phones 140) and on 637 of
+   E's 1,425 (555, 71, 334; on the pages the networks decided alone 22 of
+   228, which the same reviewer had cleared in E's run). On the 1,197
+   pages both publish: of P's findings where writing shows, 808, E hides
+   that writing on 194; of E's, 556, P hides it on none. The reviewer
+   finds something on half the clean pages it is shown (222 of 413,
+   milestone 6), so most findings are not leaks; which are, no one has
+   looked.
+5. **The disagreement under the blocks**: writing E hides outside P's
+   fields (74,047 blocks), a candidate of P's leaks; writing under P's
+   blocks the networks leave (60,573 blocks), a candidate of the networks'.
+6. **The job's findings and patterns** (below): each finding is the
+   reviewer's, so a candidate; what the job measures is its release gate.
+
+What none of them can see: writing no reader hides and the reviewer
+doesn't find, in a place no reader reads as a field (no block hides it,
+so no disagreement points at it); a leak unlike the ones planted; what
+the cloud review would find on these pages, or a person; real held pages
+as the product would rescue them; and new printings (none to try).
+
+**The job, P against E** (`rfpii job` on both batches' 1,500 originals,
+planned as one group, run twice with the same binary: with the templates
+only, and with stage E primary, misses union; both with `local_review`
+(R1 at C's settings as the job's review) and `unpromoted`; no model
+named, no key in the job's environment, the model host a closed local
+port, and held pages sent nowhere. Everything else as HARNESS.md runs it:
+the pilot, the run, QA with every page verified, a sample run again, the
+risk-ranked pages and the random sample reviewed, patterns and
+quarantine, the release gate. Nothing released; the outputs deleted once
+counted):
+
+| | job with P | job with E |
+|---|---|---|
+| published / held / quarantined | 1,188 / 257 / 55 | 1,350 / 94 / 56 |
+| held: the leak check / a table / alignment or match / a results region / other | 192 / 27 / 30 / 7 / 1 | – / – / – / 91 / 3 (M2 places no region) |
+| published pages above the risk threshold | 725 (61%) | 1,235 (91%) |
+| reviewed: risk-ranked / random sample / pilot / decided by the networks alone | 705 / 457 of 478 / 26 / – | 1,003 / 108 of 118 / 25 / 214 |
+| the local reviewer's calls: pilot / QA / remediation | 43 / 1,222 / 814 (2,079) | 55 / 1,400 / 1,038 (2,493) |
+| findings, every phase: signatures / IDs / phones | 943 / 121 / 269 (1,333) | 1,087 / 128 / 581 (1,796) |
+| the pilot | went on | a leak it could not clear: the group set to review only |
+| patterns open (no signal shared, so none quarantined) | 3 | 3 (IDs 74 leaks, signatures 18, phones 7) |
+| `verify` / `verify --rerun` | 1,188 of 1,188 / 624 of 624 | 1,350 of 1,350 / 907 of 907 |
+| the release gate | fails 4 (the sample) and 5 (patterns); nothing released | fails 4 and 5; nothing released |
+| held pages sent abroad / model requests | 0 / 0 | 0 / 0 |
+| time; CPU a page; pages an hour | 2 h 57 min; 21.2 s; 508 | 4 h 2 min; 27.3 s; 372 |
+| peak memory | 3.6 GB | 4.3 GB |
+
+The two jobs fail the release gate the same way. With the templates
+alone, as with E, the local reviewer finds something on most pages it
+reads (on E's, 661 of 1,111 the templates read and 127 of 210 the
+networks decided alone), three findings of a kind make a pattern, and
+with no risk signal shared the patterns stay open. So milestone 6's
+failed live round was the reviewer's, not stage E's: the lab's round
+measures the local reviewer, and with this one no job passes, whatever
+reads the pages.
+
+Condition 4 failed in both for another reason too, a bug the trial found
+in `rfpii job`: with the local reviewer as the job's review and no vision
+model named, the pages below the risk threshold were all reviewed but the
+random sample was recorded as none ("0 of 478 pages reviewed at random"),
+so the leak-rate bound could never be met. The review's own guard knew
+the local reviewer; the sample's didn't. Fixed, with a test, in its own
+commit (`rust/src/job/run.rs`); milestone 6's live round failed condition
+4 the same way. Counted after the fact, it would not have changed either
+outcome: 64 of the 110 pages of E's job below the threshold (scored after
+the job) that its QA reviewed have a finding, and three stop the sample; P's job's outputs
+were deleted before the bug was found, and the reviewer finds something
+on half of P's pages.
+
+What differs is the load. E's job publishes 162 more pages and holds 163
+fewer, but sends far more to review: its whole-number masks are a risk
+signal (HARNESS.md §8, "a field hidden whole"), so 91% of its pages rank
+risky against 61% of the templates', and every page the networks decided
+alone is reviewed besides. It takes 37% longer, finds more (phones above
+all: 581 against 269), and its pilot left a leak it could not clear. In
+a group this size every published page was reviewed either way (700
+pages or fewer below the threshold are reviewed whole); in a large group
+every page above the threshold is reviewed, the templates' 61% or E's
+91%, and 700 of the rest.
+
+**Speed and cost** (this machine: 4 cores, 15 GB; the runs' own
+`getrusage`):
+
+| | P | E | E, and the review of the pages its networks decide alone | T0 |
+|---|---|---|---|---|
+| CPU seconds a page | 6.92 | 9.57 | 11.13 | 7.20 |
+| wall seconds a page, 4 workers | 1.92 | 2.62 | 3.07 | 1.97 |
+| pages an hour | 1,872 | 1,372 | 1,171 | 1,831 |
+| peak memory | 3.8 GB | 4.4 GB | 4.7 GB | 3.8 GB |
+| server time a page at PRICING.md's rate ($0.05985 a vCPU-hour) | $0.000115 | $0.000159 | $0.000185 | $0.000120 |
+
+By E's manifests the networks' read (M1 to M4) takes 1.3 s a page and its
+templates' check 6.8 s: E costs the templates and the networks together.
+The models are 8.4 MB (M1 2.4 MB, 587,754 parameters; M2 4.6 MB,
+1,151,262; M3 0.4 MB, 90,216; M4 31 kB, 7,380; R1 1.0 MB, 248,987).
+The review of a networks-alone page ran the page again with the local
+review: 10.1 CPU-s a page, the read included. At Lineserve's rate
+(PRICING.md, about $0.022 a vCPU-hour) every figure is about 0.37 of
+these.
+
+**Review load, and its price.** In a job, with everything HARNESS.md
+runs and the local reviewer as its review, the templates cost 21.2 CPU-s
+a page (508 pages an hour) and E 27.3 (372), the review included (the
+job, above). In the two jobs every published page was reviewed (1,188
+and 1,350), and remediation reviewed again what was found: 2,079 and
+2,493 calls of the local reviewer. In the product these go to the cloud
+review, and the held pages (257 and 94) to its triage and location. At
+the tokens PRICING.md measured (a published form's review, `gemma4:31b`
+1,027 in and 73 out: $0.000173; a held form's triage and location, 1,014
+in and 515 out: $0.000348), that is $0.36 and $0.43 of review and $0.09
+and $0.03 of held pages for the 1,500 pages; the orchestrator's calls
+(the policy, the pilot note, the remedies) are the job's, not the
+page's, and come on top. With the jobs' own server time at PRICING.md's
+rate ($0.53 and $0.68, the local reviewer's work included), about
+$0.00065 a page with the templates and $0.00076 with E. The local
+reviewer costs no money and sends nothing abroad; it finds four planted
+leaks in five.
+
+**The operating cost of each path.**
+
+- **The templates**: a new printing needs its template. `rfpii learn`
+  learns one from 5 to 20 of its pages (GENERALIZING.md: the 2022 Form
+  34A from 40 pages, in about 2 minutes on 4 cores), or one is drawn by
+  hand from a blank or cleaned copy (DESIGN.md, "Adding a form type"). No
+  training data is kept and §10 doesn't apply.
+- **The networks**: a round. By the drivers' logs on this machine, the
+  steps of milestones 3 to 6 took 5.1, 9.4, 7.0 and 17.8 hours (milestone
+  6: training M1 to M4 about 3 hours, the teachers' runs 3, the gate's
+  degraded copies 4.5, the live job 2.3, the reading and the repair 1.8);
+  the gate and the shortcut tests each round; and §10's rules for as long
+  as real pages are training data (an encrypted disk, named access,
+  retention, erasure reaching the label store, the DPIA annex). A round
+  still needs the templates: the teacher's labels are the templates'
+  output, and the synthetic pages are drawn on the templates' references.
+  A new printing needs a template either way, and then a round.
+
+**Not tested here:** the cloud review on any page (the lab sends nothing
+abroad; a job's review here is the local reviewer); a person's look at any
+output; real held pages as the product rescues them; a new printing (the
+archive has none); real Forms 34B; E with `misses: hold`; any stage above
+A in the product's own settings.
+
+**The template path: the options** (put to the owner, §13; nothing is
+changed by them).
+
+1. **Keep the templates only, the networks in shadow at A** (in force).
+   *Leaks:* the product as it is. Measured: on the gold set 13 of its 577
+   phone fields show (E's 6 of 705; 11 show on P's page and not on E's);
+   the review finds the same share of the leaks planted on P's pages as on
+   E's (0.82). Candidates: the writing E hides outside the fields P reads,
+   on nearly every page, and 194 of the reviewer's findings on P's pages
+   where E hides the writing; no measure here says whether they are leaks.
+   *Held:* 251 of 1,500 (17%), which a job sends to the cloud review's
+   triage and location. *Speed and cost:* the cheapest reader, 6.9 CPU-s a
+   page (1,872 pages an hour). In a job with the local reviewer, 21.2
+   CPU-s a page, 61% of its pages above the risk threshold. *First:*
+   nothing.
+2. **Keep both: the templates primary, the networks a second reader once B
+   or C passes.** *Leaks:* a second reader can only add: B masks where the
+   networks find a field the templates don't, C reviews with the local
+   reviewer. The most B could add is the writing outside P's fields, and
+   only within §0's margin, past which S_4's B still takes 10 pages of the
+   corpus (milestone 6). *Held:* as option 1 (B and C publish nothing the
+   templates hold; D would, once its gate passes). *Speed and cost:* the
+   networks' read, about 1.3 CPU-s a page more; at C, the local review in
+   place of the cloud review (2,079 calls for the 1,500 pages in the
+   trial's job with P, CPU only), with no transfer abroad. *First:* B's or
+   C's gate: §6.2's targets (IDs and phones 0.99, the best round 0.986 and
+   0.985; class and turn 0.995, 0.993; names touched 2, 4), no page past
+   the margin (10), every planted leak found (302 and 303 of 341 at best).
+   Four rounds have met none of them.
+3. **Retire the templates: stage E primary.** *Leaks:* E as built is not
+   the templates retired: they run inside it as its check (6.8 of its 9.6
+   CPU-s), and it is safe where they read because of them: the union masks
+   the 173,006 blocks the networks miss. Retiring them in earnest leaves
+   the networks alone, which miss a sixth of the templates' blocks on
+   1,181 of 1,197 pages, writing under a third of those, and 199 ID
+   characters. On the gold set E touches 34 names against P's 2. The 228
+   pages E publishes on the networks' word rest on a review that finds
+   0.83 of the leaks planted on them. *Held:* 75 of 1,500 (5%) against
+   251, but only by publishing those 228 pages, each of which the product
+   sends to the cloud review (a page the networks decide alone is always
+   reviewed), and E holds 52 pages P publishes. *Speed and cost:* 9.6
+   CPU-s a page (1,372 an hour), 38% more than P; 11.1 with the review of
+   the networks' pages. In a job, 27.3 CPU-s a page; 91% of its pages rank
+   above the risk threshold (its whole-number masks are a risk signal),
+   against the templates' 61%, and every page the networks decide alone is
+   reviewed besides: 2,493 reviews against 2,079. The networks alone would
+   read at 1.3 s a page, but no one has measured them safe. Operating
+   cost: rounds of about 18 machine-hours with §10's rules, and the
+   templates kept for the labels anyway. *First:* E's gate (§7), which S_4
+   fails on every test but the reading: D's tests over 5,000 degraded
+   pages (0.881 of the teacher's blocks), no flagged miss of kind 2 or 4
+   (here 6,315 regions on real pages), the shortcut tests, a live round
+   that passes (the trial's job with E fails it, as the job with the
+   templates does); and for the templates to go in earnest, the networks
+   alone hiding every block the templates hide (0.841 here).
+
+**The recommendation, in plain words: keep the templates.** Don't retire
+them; on this trial, don't plan to. Stage E is safe where the templates
+read only because it carries them, at 38% more compute and twice the
+blacking, which fails §0's margin on every page; the networks alone miss a
+sixth of what the templates hide; and the pages E saves from holding are
+published on a review that misses one leak in five, which the product
+would send to the cloud review anyway. Where the trial measured the
+templates leaking and the networks not, it is small and synthetic (11
+phone fields of 538 on the gold set); the rest are candidates (writing
+outside the templates' fields, the reviewer's findings), worth a person's
+look, which is the owner's to ask for. That is a second reader's work: the
+networks adding masks where they find writing the templates leave (stage
+B) and reading the pages the templates hold (stage D), each through its
+own gate. The jobs decide nothing between the readers: with either, the
+local reviewer fails the release gate the same way. So: the templates
+primary; every network at A, in shadow; a network into the product only as
+the second reader its gate allows; and the question of retiring the
+templates asked again only when E's gate passes and the networks alone
+hide every block the templates hide on real pages.
+
+### What the design reached
+
+§0 asks of a page the pipeline publishes: every block it hides hidden;
+no more than 5% more, every extra block on a field the rules hide; no
+protected region touched, every stamp ring kept, the same release
+decision. Stage by stage, with the gate §7 asks (as the owner decided on
+19 December 2026), the best any version reached, and what passed:
+
+| Stage | The gate asked | Best reached (version) | Passed | What it would take | §13's decisions that would change it |
+|---|---|---|---|---|---|
+| **A. Shadow** | nothing: the networks run beside the pipeline and decide nothing | every version (S_0 to S_4, R1), milestones 3 to 7 | yes; every version is registered here | | |
+| **B. Second opinion** | §6.2's targets on the gold set (signatures T0's 0.940, IDs and phones 0.99, class and turn 0.995, names touched T0's 2, no results region, under 2 s and repeatable); the flagged rule (under 0.5% of fields, no page past §0's margin with agreed signatures exempt, no more than the round before); every leak planted on B's output found by B's additions (at least 199) | signatures 0.965 (S_3), IDs 0.986 (S_2), phones 0.985 (S_4), class and turn 0.993 (S_4), names 4 (S_4), regions 0 (all); flagged 0.068% of fields (S_4); 10 pages past the margin (S_3, S_4); 302 of 341 leaks (S_2) | signatures, regions, time, the flagged share; not the stage | M2 at 0.99 on numbers and M1 at 0.995, names as T0, no page past the margin, B's boxes finding every planted leak: rounds aimed at numbers and the printings M1 confuses, with a larger M2 or longer training | none open (the margin's exemption and the comments box are decided) |
+| **C. Local reviewer** | B's targets, and every leak planted found by the local review (at least 199) | 303 of 341, 0.89 (R1 with S_1); in this trial 0.82 of the leaks planted on P's output and on E's | no | a reviewer that finds every leak: its find step reaches 0.91 of those planted on P's pages and its check keeps 0.82; what it misses is mostly signatures and masks cut back | the owner's of 19 December (every planted leak; HARNESS.md's samples not grown for a weaker reviewer): growing the samples by 1/r would let a reviewer of known recall r stand in |
+| **D. Held pages** | at least 600 degraded copies published, every teacher block black on them, no results region touched; synthetic held-like pages at field recall 1.0; every planted leak found; §6.2's targets and the flagged rules, kind 3 (stamps, the owner's rule) under 0.5% of pages | 709 of 885 published (S_2, the first window); 0.835 of the teacher's blocks and no region touched (S_4); field recall 0.917 (S_3); 682 of 866 leaks (S_4); kind 3 2.84% of pages, stamps M2 misses on 14.1% of degraded pages (S_4) | pages published, regions; not the stage | M2 finding every field the teacher finds on a page that looks held, M3 covering every stroke of it, a review that finds every leak, the stamps found on held pages: none moved more than a point a round. Labels the teacher can't give (what a held page's fields really are) | none open (the stamp rule is decided) |
+| **E. Primary reader** | D's tests over at least 5,000 degraded pages; no flagged miss of kind 2 or 4; the shortcut tests; the weight reading; a round of live sampling with the job's review | S_4: 4,101 of 5,367 published, 0.881 of the teacher's blocks, 13,128 flagged misses, field recall 0.926, 1,084 of 1,412 leaks; the stamps shortcut failed; the reading passed; the live round failed (milestone 6). In this trial, on real pages, the networks alone hide 0.841 of the templates' blocks, with 6,315 flagged regions on 1,181 of 1,197 pages; the job with E fails the release gate as the job with the templates does | the weight reading; not the stage | everything D needs; the networks alone hiding every block the templates hide (or the owner's leave to count only the misses on pages the networks decide alone); a review of those pages that finds every leak; a live round that passes, which with this local reviewer no job does, whatever reads the pages | kinds 2 and 4 (all, or only on pages the networks decide alone); union or hold; live sampling with the local reviewer or a cloud round; 5,000 read or published; and the template path (milestone 7) |
+
+Against §0's test on the trial's real pages, part by part: (1) the
+networks alone hide 0.841 of the blocks the templates hide (E, with the
+templates inside it, all of them); (2) they hide 2.1 times as many, and no
+page of E's is within the 5% margin; (3) no reader touches a results
+region; E keeps the templates' stamp rings but for 8 of 2,610, where it
+places the stamp smaller; and E reaches the templates' decision (publish
+or hold) on 1,220 of 1,500 pages (it publishes 228 they hold and holds 52
+they publish).
+
+So the design reached stage A. Its networks read every page in shadow,
+repeatably (`verify --reinfer` identical) and in about 1.3 s of CPU a
+page, touch no results region, and have gates that measure every part of
+§0 and every planted leak without a person. It did not reach the same
+results: the networks hide twice what the templates hide and miss a
+sixth of it, and the review that would stand behind them finds four
+leaks in five. Better results than the pipeline's (fewer pages held, the
+cloud review's catches made locally) wait on the same results first.
+
 ## 13. Open decisions
 
 Decided by the owner on 9 November 2026:
@@ -2451,6 +2919,30 @@ decides):
   counts the pages E publishes (as D's counts its 600), the stricter
   reading; at E's publish rate on degraded copies (76%) that means about
   6,600 read. In force: published.
+
+Open since milestone 7 (the recommendation is the trial's; the decision
+is the owner's, and the setting in force stays until the owner decides):
+
+- **The template path.** Keep the templates as the product's reader, keep
+  them with the networks as a second reader once a version passes B or
+  C, or retire them for stage E as the primary reader (§12, milestone 7:
+  the options and what the trial says of each). Recommended: **keep the
+  templates**, primary, with every network in shadow at stage A; let a
+  network into the product only as the second reader its gate allows
+  (B's added masks, C's local review, D's held pages), and ask about
+  retiring the templates again only once E's gate passes and the
+  networks alone hide every block the templates hide on real pages (0.841
+  in the trial). In force: the templates only; every network at A;
+  stages B to E off unless asked for, refused without `--nn-unpromoted`;
+  no product default changed.
+
+The trial settles none of milestone 6's five questions above. It bears on
+the third (live sampling for E in the lab): run with the templates alone,
+the lab's job fails the same way as with E (three patterns open, the local
+reviewer finding something on most pages), so a lab round measures the
+local reviewer, not stage E; and the random sample was never counted under
+the local reviewer (a bug, fixed), which would not have changed the
+outcome. Whether a lab round counts for E's gate stays the owner's.
 
 ## Sources on weight-space programming
 

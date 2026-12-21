@@ -328,14 +328,21 @@ impl Job {
             .unwrap_or(false)
     }
 
+    /// Whether the job has a review: the local reviewer (stage C) or a
+    /// vision model.
+    fn has_review(&self) -> bool {
+        self.local.is_some() || self.models.as_ref().is_some_and(|m| m.has_vision())
+    }
+
     /// The vision review of `units` (HARNESS.md §4.5): each page cropped
     /// from the declaration down, as published and verified, and reviewed;
     /// what the checker confirms is a finding, in the journal and on the
     /// unit's check. A reply that can't be read is a finding too (with no
     /// box). Units already reviewed are not sent again, unless `again`.
-    /// Without a vision model nothing is reviewed, and the report says so.
+    /// Without a review (no vision model, no local reviewer) nothing is
+    /// reviewed, and the report says so.
     pub(super) fn review(&mut self, phase: &str, units: &[Unit], why: &str, again: bool) -> Result<()> {
-        if self.local.is_none() && !self.models.as_ref().is_some_and(|m| m.has_vision()) {
+        if !self.has_review() {
             if !units.is_empty() {
                 self.journal.decision(phase, "not reviewed", json!(["no vision model in the job"]), json!({"documents": units.len(), "would_be": why}))?;
             }
@@ -508,8 +515,11 @@ impl Job {
     /// fewer), grown to 1,150 after a leak and 1,550 after two, the new
     /// pages drawn from those not yet drawn; three leaks stop it (a
     /// pattern). Pages reviewed and leaks found among them.
+    /// With no review the pages are recorded as not reviewed and nothing is
+    /// sampled; the local reviewer, when it is the job's review (stage C),
+    /// samples as the vision review does.
     fn sample(&mut self, gid: &str, rest: &[(String, Unit)]) -> Result<(usize, usize)> {
-        if !self.models.as_ref().is_some_and(|m| m.has_vision()) {
+        if !self.has_review() {
             self.review("qa", &rest.iter().map(|(_, u)| u.clone()).collect::<Vec<_>>(), "sample", false)?;
             return Ok((0, 0));
         }
