@@ -2715,8 +2715,8 @@ output; real held pages as the product rescues them; a new printing (the
 archive has none); real Forms 34B; E with `misses: hold`; any stage above
 A in the product's own settings.
 
-**The template path: the options** (put to the owner, §13; nothing is
-changed by them).
+**The template path: the options** (put to the owner, who chose the
+first on 21 December 2026, §13; nothing in the product changed).
 
 1. **Keep the templates only, the networks in shadow at A** (in force).
    *Leaks:* the product as it is. Measured: on the gold set 13 of its 577
@@ -2805,7 +2805,7 @@ decision. Stage by stage, with the gate §7 asks (as the owner decided on
 | **B. Second opinion** | §6.2's targets on the gold set (signatures T0's 0.940, IDs and phones 0.99, class and turn 0.995, names touched T0's 2, no results region, under 2 s and repeatable); the flagged rule (under 0.5% of fields, no page past §0's margin with agreed signatures exempt, no more than the round before); every leak planted on B's output found by B's additions (at least 199) | signatures 0.965 (S_3), IDs 0.986 (S_2), phones 0.985 (S_4), class and turn 0.993 (S_4), names 4 (S_4), regions 0 (all); flagged 0.068% of fields (S_4); 10 pages past the margin (S_3, S_4); 302 of 341 leaks (S_2) | signatures, regions, time, the flagged share; not the stage | M2 at 0.99 on numbers and M1 at 0.995, names as T0, no page past the margin, B's boxes finding every planted leak: rounds aimed at numbers and the printings M1 confuses, with a larger M2 or longer training | none open (the margin's exemption and the comments box are decided) |
 | **C. Local reviewer** | B's targets, and every leak planted found by the local review (at least 199) | 303 of 341, 0.89 (R1 with S_1); in this trial 0.82 of the leaks planted on P's output and on E's | no | a reviewer that finds every leak: its find step reaches 0.91 of those planted on P's pages and its check keeps 0.82; what it misses is mostly signatures and masks cut back | the owner's of 19 December (every planted leak; HARNESS.md's samples not grown for a weaker reviewer): growing the samples by 1/r would let a reviewer of known recall r stand in |
 | **D. Held pages** | at least 600 degraded copies published, every teacher block black on them, no results region touched; synthetic held-like pages at field recall 1.0; every planted leak found; §6.2's targets and the flagged rules, kind 3 (stamps, the owner's rule) under 0.5% of pages | 709 of 885 published (S_2, the first window); 0.835 of the teacher's blocks and no region touched (S_4); field recall 0.917 (S_3); 682 of 866 leaks (S_4); kind 3 2.84% of pages, stamps M2 misses on 14.1% of degraded pages (S_4) | pages published, regions; not the stage | M2 finding every field the teacher finds on a page that looks held, M3 covering every stroke of it, a review that finds every leak, the stamps found on held pages: none moved more than a point a round. Labels the teacher can't give (what a held page's fields really are) | none open (the stamp rule is decided) |
-| **E. Primary reader** | D's tests over at least 5,000 degraded pages; no flagged miss of kind 2 or 4; the shortcut tests; the weight reading; a round of live sampling with the job's review | S_4: 4,101 of 5,367 published, 0.881 of the teacher's blocks, 13,128 flagged misses, field recall 0.926, 1,084 of 1,412 leaks; the stamps shortcut failed; the reading passed; the live round failed (milestone 6). In this trial, on real pages, the networks alone hide 0.841 of the templates' blocks, with 6,315 flagged regions on 1,181 of 1,197 pages; the job with E fails the release gate as the job with the templates does | the weight reading; not the stage | everything D needs; the networks alone hiding every block the templates hide (or the owner's leave to count only the misses on pages the networks decide alone); a review of those pages that finds every leak; a live round that passes, which with this local reviewer no job does, whatever reads the pages | kinds 2 and 4 (all, or only on pages the networks decide alone); union or hold; live sampling with the local reviewer or a cloud round; 5,000 read or published; and the template path (milestone 7) |
+| **E. Primary reader** | D's tests over at least 5,000 degraded pages; no flagged miss of kind 2 or 4; the shortcut tests; the weight reading; a round of live sampling with the job's review | S_4: 4,101 of 5,367 published, 0.881 of the teacher's blocks, 13,128 flagged misses, field recall 0.926, 1,084 of 1,412 leaks; the stamps shortcut failed; the reading passed; the live round failed (milestone 6). In this trial, on real pages, the networks alone hide 0.841 of the templates' blocks, with 6,315 flagged regions on 1,181 of 1,197 pages; the job with E fails the release gate as the job with the templates does | the weight reading; not the stage | everything D needs; the networks alone hiding every block the templates hide (or the owner's leave to count only the misses on pages the networks decide alone); a review of those pages that finds every leak; a live round that passes, which with this local reviewer no job does, whatever reads the pages | kinds 2 and 4 (all, or only on pages the networks decide alone); union or hold; live sampling with the local reviewer or a cloud round; 5,000 read or published (the template path is decided: keep the templates) |
 
 Against §0's test on the trial's real pages, part by part: (1) the
 networks alone hide 0.841 of the blocks the templates hide (E, with the
@@ -2920,21 +2920,21 @@ decides):
   reading; at E's publish rate on degraded copies (76%) that means about
   6,600 read. In force: published.
 
-Open since milestone 7 (the recommendation is the trial's; the decision
-is the owner's, and the setting in force stays until the owner decides):
+Decided by the owner on 21 December 2026, after milestone 7's trial:
 
-- **The template path.** Keep the templates as the product's reader, keep
-  them with the networks as a second reader once a version passes B or
-  C, or retire them for stage E as the primary reader (§12, milestone 7:
-  the options and what the trial says of each). Recommended: **keep the
-  templates**, primary, with every network in shadow at stage A; let a
-  network into the product only as the second reader its gate allows
-  (B's added masks, C's local review, D's held pages), and ask about
-  retiring the templates again only once E's gate passes and the
-  networks alone hide every block the templates hide on real pages (0.841
-  in the trial). In force: the templates only; every network at A;
-  stages B to E off unless asked for, refused without `--nn-unpromoted`;
-  no product default changed.
+- **The template path: keep the templates.** The options were to keep the
+  templates as the product's reader, keep them with the networks as a
+  second reader once a version passes B or C, or retire them for stage E
+  as the primary reader (§12, milestone 7: the options and what the trial
+  says of each). The owner took the trial's recommendation: the templates
+  stay the product's reader, primary, with every network in shadow at
+  stage A; a network comes into the product only as the second reader
+  its gate allows (B's added masks, C's local review, D's held pages);
+  and retiring the templates is asked about again only once E's gate
+  passes and the networks alone hide every block the templates hide on
+  real pages (0.841 in the trial). In force: the templates only; every
+  network at A; stages B to E off unless asked for, refused without
+  `--nn-unpromoted`; no product default changed.
 
 The trial settles none of milestone 6's five questions above. It bears on
 the third (live sampling for E in the lab): run with the templates alone,
