@@ -679,7 +679,7 @@ training round. What it reached is in NEURAL.md §12 ("Milestone 4").
 | `rfpii redact --nn-stage-b DIR` | stage B: M2's field boxes over writing the pipeline left visible are masked too (the union, never less), outside results regions and stamps, and in the comments box only a signature the model and the rules both take for one (the owner's policy); a page whose extra blocks pass §0's 5% margin is held; the manifest (`nn`, `nn_found`) and the ledger (`nn`) record the models and their SHA-256s, and `verify --rerun` replays the finds |
 | `rfpii redact --vlm-audit --local-review DIR` | stage C: the local review in place of the cloud review (find with M2 on the published page, check each field's crop with R1; finds become spot masks); nothing leaves the machine |
 | `--nn-unpromoted` | runs models registered below the stage asked, to measure them (the settings are off by default and refused below their stage otherwise) |
-| job file `networks: {models: DIR, second_opinion: true, local_review: true}` | the same in `rfpii job`: stage B on every redact call, stage C in the review of risky pages and the leak-rate sample |
+| job file `networks: {models: DIR, second_opinion: true, local_review: true}` | the same in `rfpii job`: stage B on every redact call, stage C in the review of the published pages |
 | `rfpii_nn/review.py` | R1, the leak checker: crops (synthetic redacted pages; real published pages with leaks planted on a copy), training, export, and the review measured end to end |
 | `rfpii_nn/promote.py` | the gate for stages B and C (the owner's decision): §6.2's targets on the gold set, the flagged-disagreement rule, and every leak planted on held-out real redacted pages found, at least 199 |
 | `rfpii_nn/m2wsp.py` | the weight-space tools over M2's programmable part (print, probe, try, diff), a repair session with the local language model, and `apply` (S_k') |
@@ -783,7 +783,7 @@ is a find, masked as a spot mask, and the page is reviewed again, as with
 the cloud review. In the comments box a find is kept only when the rules
 take the writing showing for a signature too (as stage B; the spot's record
 says which readings agreed); comment text stays readable. In `rfpii job`, the local reviewer takes the vision
-model's place for risky pages and the leak-rate sample; its findings are
+model's place for every page the job reviews; its findings are
 journalled as `local review` and need no transfer.
 
 R1's crops: from synthetic redacted pages, each field labelled by what its
@@ -935,8 +935,8 @@ reached is in NEURAL.md §12 ("Milestone 6").
 | `rfpii dataset stamps DS --out F.jsonl` | the stamps the stage's own stamp finder (`held::stage_stamps`, the rings, as at D and E) finds on each page of a dataset: for the owner's stamp rule on a shadow report |
 | `rfpii_nn/disagree.py --stage-stamps NAME=F.jsonl [--stamp-rule real_misses\|all] [--rescore REPORT] [--held-out-county CODE]` | kind 3 (a stamp M2 misses) counts against D and E only where the stage's stamp finder misses it too (`real_misses`, the default) or always (`all`); `--rescore` applies it to an existing report; `--held-out-county` groups the pages of a county no round trained on |
 | `rfpii_nn/stage_d.py [--pages-needed 5000] ... merge OUT WHAT PART...` | stage E's gate as stage D's (every teacher block black on every page published, no page missed, no results region touched, kind 3 under the stamp rule), plus the networks' own recall before the templates' blocks are added and the flagged misses by kind; `merge` adds the parts of batches scored one at a time |
-| `rfpii_nn/promote.py --stage-e DIR [--stamp-rule R]` | the gate for E: ≥ 5,000 degraded pages, synthetic field recall 1.0, ≥ 199 planted leaks all found, §6.2's targets, no flagged miss of kind 2 or 4, the shortcut tests (`shortcuts.json`), the weight reading (`weights.json`) and a round of live sampling (`live.json`) |
-| `rfpii_nn/live.py OUT [--review local\|cloud]` | a job's round of live sampling (HARNESS.md §8 and §9) as E's gate reads it, from the job's `report.json`, counts only: passes when every group's random sample bounds its leak rate, no pattern is open, the job was not stopped, every `verify` and `verify --rerun` passed and no held page went to a cloud model |
+| `rfpii_nn/promote.py --stage-e DIR [--stamp-rule R]` | the gate for E: ≥ 5,000 degraded pages, synthetic field recall 1.0, ≥ 199 planted leaks all found, §6.2's targets, no flagged miss of kind 2 or 4, the shortcut tests (`shortcuts.json`), the weight reading (`weights.json`), a round of live sampling reviewed by the cloud review (`live.json`; a lab round is reported, not counted), and a version trained from scratch without one county (`run.json`, and the county test in `shortcuts.json`) |
+| `rfpii_nn/live.py OUT` | a job's round of live sampling (HARNESS.md §8 and §9) as E's gate reads it, from the job's `report.json`, counts only: who reviewed (`cloud`, `local` or `none`, from the report), and whether it passes: when every group meets its leak-rate condition, no pattern is open, the job was not stopped, every `verify` and `verify --rerun` passed and no held page went to a cloud model |
 | `rfpii_nn/shortcuts.py` | each round's shortcut tests: the QR code, the header, the page border and the stamps covered with paper on the gold set's synthetic pages (no field under the cover counted), and a county no round trained on against the held-out constituencies |
 | `rfpii_nn/reading.py` | the programmable parts read (M1's three heads, M2's `hm_out`, M3's head, M4 whole): statistics, then the local language model's claims, each tested (by a shortcut test or the weights) and dismissed or kept as a fault (`weights.json`) |
 | `rfpii_nn/m3.py --init RUN`, real pen labels | M3 trained on from a version; real pen under the teacher's signature masks labelled sure pen (`SURE`) and measured (`signature_pen`) |
@@ -968,7 +968,8 @@ $R rfpii_nn.reading --m1 $W/s4 --m2 $W/s4 --m3 $W/m3-r4 --m4 $W/m4-r4 --model MO
 rfpii redact $W/degraded-2/pages ... --nn-stage-e $W/e-s4 --nn-unpromoted --full-ids --full-phones --vlm-audit --local-review $W/e-s4
 $R rfpii_nn.stage_d --pages-needed 5000 degraded $W/stage-e/parts/degraded-2.json $W/degraded-2:$RUN2
 $R rfpii_nn.stage_d --pages-needed 5000 merge $W/stage-e/degraded.json degraded $W/stage-e/parts/degraded-*.json
-# a round of live sampling: the job with stage E and the local reviewer
+# a round of live sampling: the job with stage E. In the lab the local reviewer reviews it, and the round is
+# reported but not counted; the one that counts is a job the owner runs with the cloud review (no local_review)
 rfpii job job.yaml            # networks: {models: $W/e-s4, primary: true, local_review: true, unpromoted: true}
 $R rfpii_nn.live out > $W/stage-e/live.json     # the job's report.json, counts only
 $R rfpii_nn.promote --run $W/s4 --review $W/s4/review-test.json --stage-d $W/stage-d --stage-e $W/stage-e

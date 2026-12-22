@@ -51,8 +51,15 @@ pub fn conditions(job: &Job, gid: &str, units: &[Unit]) -> Vec<(String, bool, St
     let (ok, who) = some(units, |u| (check(u).score >= stats::RISK_THRESHOLD || check(u).located) && check(u).reviewed.is_none());
     add("3. every page above the risk threshold (or located on a held page) was reviewed", (ok, format!("not reviewed: {}", who)));
     let (fixed, who) = some(units, |u| check(u).findings.iter().any(|f| f["fixed"] != true));
-    let bounded = sample::bounded(state.population, state.sampled, state.sample_leaks);
-    add("4. the random sample bounds the leak rate below 0.5%, every leak fixed", (bounded && fixed, if !fixed { format!("leaks not fixed: {}", who) } else { format!("{} of {} pages reviewed at random, {} leak(s)", state.sampled, state.population, state.sample_leaks) }));
+    let bounded = sample::bounded(state.population, state.sampled, state.sample_leaks, job.every_page());
+    let (name, why) = if sample::by_share(state.population, job.every_page()) {
+        ("4. every page reviewed, at most 0.5% of them leaking, every leak fixed",
+         format!("{} of {} pages reviewed, {} leaking (at most {})", state.sampled, state.population, state.sample_leaks, sample::most_leaks(state.population, true)))
+    } else {
+        let how = if job.every_page() { "pages below the risk threshold reviewed" } else { "pages reviewed at random" };
+        ("4. the review bounds the leak rate below 0.5%, every leak fixed", format!("{} of {} {}, {} leak(s)", state.sampled, state.population, how, state.sample_leaks))
+    };
+    add(name, (bounded && fixed, if !fixed { format!("leaks not fixed: {}", who) } else { why }));
     let open: Vec<String> = state.patterns.iter().filter(|p| p["open"] == true).map(|p| p["kind"].as_str().unwrap_or("").to_string()).collect();
     let why = state.review_only.clone().or_else(|| reopened(&job.dir).get(gid).cloned()).or_else(|| (!open.is_empty()).then(|| format!("open pattern(s): {}", open.join(", "))));
     add("5. no pattern touching the group is open", (why.is_none(), why.unwrap_or_default()));

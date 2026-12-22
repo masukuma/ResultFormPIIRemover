@@ -8,6 +8,31 @@ use std::collections::BTreeMap;
 use super::run::Job;
 use super::{sample, stats};
 
+/// A group's leak rate: bounded from a random sample, or, in a large group
+/// reviewed whole, the share of its pages found leaking (`by_share`).
+fn leak_rate(st: &super::run::GroupState, every_page: bool) -> Value {
+    let by_share = sample::by_share(st.population, every_page);
+    json!({"population": st.population, "sampled": st.sampled, "leaks": st.sample_leaks, "by_share": by_share,
+           "share": by_share.then(|| st.sample_leaks as f64 / st.population as f64),
+           "bound": sample::bound(st.sampled, st.sample_leaks).filter(|_| st.sampled > 0 && !by_share),
+           "met": sample::bounded(st.population, st.sampled, st.sample_leaks, every_page)})
+}
+
+/// Who reviewed the published pages: the local reviewer (stage C), or the
+/// vision model and where it runs; `by` null when nothing did.
+fn reviewed_by(job: &Job) -> Value {
+    if job.local.is_some() {
+        return json!({"by": "local reviewer"});
+    }
+    match job.models.as_ref().and_then(|m| m.reviewer.as_ref()) {
+        Some(r) => {
+            let host = crate::vlm::host_name(&r.finder.s.host);
+            json!({"by": "vision model", "model": r.finder.s.model, "host": host, "on_this_machine": crate::vlm::LOCAL_HOSTS.contains(&host.as_str())})
+        }
+        None => json!({"by": null}),
+    }
+}
+
 /// What the report says, as JSON.
 pub fn figures(job: &Job) -> Value {
     let published = job.published();
@@ -44,8 +69,7 @@ pub fn figures(job: &Job) -> Value {
             "reviewed": {"risk": reviewed("risk"), "sample": reviewed("sample"), "pilot": reviewed("pilot"), "located": reviewed("located"), "every page": reviewed("every page")},
             "findings": checks.iter().map(|c| c.findings.len()).sum::<usize>(),
             "quarantined": checks.iter().filter(|c| c.quarantined.is_some()).count(),
-            "leak_rate": {"population": st.population, "sampled": st.sampled, "leaks": st.sample_leaks,
-                          "bound": sample::bound(st.sampled, st.sample_leaks).filter(|_| st.sampled > 0), "met": sample::bounded(st.population, st.sampled, st.sample_leaks)},
+            "leak_rate": leak_rate(&st, job.every_page()),
             "patterns": st.patterns,
             "review_only": st.review_only,
             "gate": st.gate.iter().map(|(n, ok, why)| json!({"condition": n, "ok": ok, "why": why})).collect::<Vec<_>>(),
@@ -69,6 +93,7 @@ pub fn figures(job: &Job) -> Value {
         "held_sent_to_cloud": job.cloud,
         "defects": defects,
         "batch_root": job.batch_root,
+        "review": reviewed_by(job),
         "model_requests": models.len(),
         "model_usage": crate::vlm::usage(),
         "journal_events": events.len(),
@@ -103,16 +128,17 @@ pub fn markdown(f: &Value) -> String {
     for l in p["left_out"].as_array().into_iter().flatten() {
         s += &format!("- left out: {}: {}\n", l["path"].as_str().unwrap_or(""), l["why"].as_str().unwrap_or(""));
     }
-    s += "\n## Groups\n\n| Group | Documents | Published | Held | Released | Verified | Re-runs | At risk | Reviewed (risk, sample) | Leak-rate bound |\n|---|---|---|---|---|---|---|---|---|---|\n";
+    s += "\n## Groups\n\n| Group | Documents | Published | Held | Released | Verified | Re-runs | At risk | Reviewed (risk, rest) | Leak rate |\n|---|---|---|---|---|---|---|---|---|---|\n";
     for g in f["groups"].as_array().into_iter().flatten() {
         let lr = &g["leak_rate"];
         let bound = match lr["bound"].as_f64() {
+            None if lr["by_share"] == true => format!("{:.2}% found leaking ({} of {}; {} reviewed){}", lr["share"].as_f64().unwrap_or(0.0) * 100.0, n(&lr["leaks"]), n(&lr["population"]), n(&lr["sampled"]), if lr["met"] == true { "" } else { ", not met" }),
             Some(b) => format!("{:.2}% ({} of {}, {} leak(s)){}", b * 100.0, n(&lr["sampled"]), n(&lr["population"]), n(&lr["leaks"]), if lr["met"] == true { "" } else { ", not met" }),
             None if lr["met"] == true => "met".into(),
             None => "not met: no review".into(),
         };
         s += &format!("| {} | {} | {} | {} | {} | {} | {} ({} failed) | {} | {}, {} | {} |\n", g["id"].as_str().unwrap_or(""), n(&g["documents"]), n(&g["published"]), n(&g["held"]), n(&g["released"]),
-            n(&g["verified"]), n(&g["reruns"]), n(&g["reruns_failed"]), n(&g["at_risk"]), n(&g["reviewed"]["risk"]), n(&g["reviewed"]["sample"]), bound);
+            n(&g["verified"]), n(&g["reruns"]), n(&g["reruns_failed"]), n(&g["at_risk"]), n(&g["reviewed"]["risk"]), n(&g["reviewed"]["sample"]) + n(&g["reviewed"]["every page"]), bound);
     }
     s += "\n## Release gate\n\n";
     for g in f["groups"].as_array().into_iter().flatten() {

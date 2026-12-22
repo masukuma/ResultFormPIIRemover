@@ -332,7 +332,7 @@ fn write_job_files(s: &AppState, account: &Account, req: &JobRequest, forms: i64
         dpia: account.dpia.clone().unwrap_or(Value::Null),
         templates: std::path::absolute(&cfg.rfpii_templates)?,
         held_pages: account.held_pages.clone(),
-        models: rfpii::models_of(&cfg.orchestrator_models, &cfg.vision_models, cfg.ollama_host.as_deref()),
+        models: rfpii::models_of(&cfg.orchestrator_models, &cfg.vision_models, cfg.ollama_host.as_deref(), cfg.model_concurrency_per_job),
         budget: json!({"model_requests": (forms as u64).saturating_mul(cfg.model_requests_per_form).max(1), "hours": cfg.job_timeout_secs as f64 / 3600.0}),
         certificate: cfg.certificate.as_ref().map(std::path::absolute).transpose()?,
         kenya_hosts: cfg.kenya_hosts.clone(),

@@ -70,8 +70,9 @@ pub enum Tables {
 #[serde(rename_all = "snake_case")]
 pub enum Review {
     /// the riskiest pages and a random sample (HARNESS.md §8)
-    #[default]
     Sample,
+    /// every published page (the owner's default, 22 December 2026)
+    #[default]
     EveryPage,
 }
 
@@ -234,7 +235,9 @@ impl Policy {
         if !compiled_taken("uncertain_tables", json!(file.uncertain_tables), json!(compiled.uncertain_tables), compiled.uncertain_tables != Tables::Widen) {
             p.uncertain_tables = file.uncertain_tables;
         }
-        if !compiled_taken("vision_review", json!(file.vision_review), json!(compiled.vision_review), compiled.vision_review == Review::EveryPage) {
+        // not a choice of what is hidden, and `every_page` is what a model
+        // fills in when the instructions say nothing: the job file's stands
+        if !compiled_taken("vision_review", json!(file.vision_review), json!(compiled.vision_review), false) {
             p.vision_review = file.vision_review;
         }
         if !compiled_taken("per_page", json!(file.per_page), json!(compiled.per_page), false) {
@@ -394,6 +397,11 @@ mod tests {
         // where the compiled one hides more, it is taken; where the job file
         // says nothing, the compiled one fills in
         assert_eq!((p.stamps, p.vision_review, p.phones), (Stamps::Bands, Review::EveryPage, Phones::Tail));
+        // a review by sample is the operator's to choose, over the default a
+        // compiled policy fills in
+        let sampled = Policy::with_job_file(compiled.clone(), Some(&json!({"vision_review": "sample"}))).unwrap();
+        assert!(sampled.vision_review == Review::Sample && sampled.raised.iter().any(|n| n.instruction.starts_with("vision_review:")));
+        assert_eq!(Policy::default().vision_review, Review::EveryPage);
         // each difference is noted, and what the compiled policy couldn't do stays listed
         for f in ["ids", "hide", "phone_tail", "stamps", "uncertain_tables", "per_page"] {
             assert!(p.raised.iter().any(|n| n.instruction.starts_with(&format!("{}:", f))), "{}: {:?}", f, p.raised);

@@ -220,11 +220,11 @@ pub struct JobFile {
 }
 
 /// The models part of a job file, or None when no model is configured.
-pub fn models_of(orchestrator: &[String], vision: &[String], host: Option<&str>) -> Option<Value> {
+pub fn models_of(orchestrator: &[String], vision: &[String], host: Option<&str>, concurrency: u32) -> Option<Value> {
     if orchestrator.is_empty() && vision.is_empty() {
         return None;
     }
-    let mut m = json!({"orchestrator": orchestrator, "vision": vision});
+    let mut m = json!({"orchestrator": orchestrator, "vision": vision, "concurrency": concurrency});
     if let Some(h) = host.filter(|h| !h.is_empty()) {
         m["host"] = json!(h);
     }
@@ -276,14 +276,15 @@ mod tests {
             dpia: json!({"reference": "ODPC/1"}),
             templates: "/t".into(),
             held_pages: "none".into(),
-            models: models_of(&[], &[], None),
+            models: models_of(&[], &[], None, 5),
             budget: json!({"model_requests": 10, "hours": 1.0}),
             certificate: None,
             kenya_hosts: vec![],
         };
         let y = serde_yaml::to_string(&jf).unwrap();
         assert!(y.contains("outputs: /j/out") && y.contains("held_pages: none") && !y.contains("models") && !y.contains("certificate"));
-        let m = models_of(&["gpt-oss:120b".into()], &["gemma4:31b".into()], Some("https://ollama.com")).unwrap();
+        let m = models_of(&["gpt-oss:120b".into()], &["gemma4:31b".into()], Some("https://ollama.com"), 5).unwrap();
         assert_eq!(m["host"], "https://ollama.com");
+        assert_eq!(m["concurrency"], 5);
     }
 }

@@ -322,6 +322,10 @@ pub fn usage() -> Value {
 #[derive(Default)]
 pub struct Guard {
     state: std::sync::Mutex<GuardState>,
+    /// requests checked so far, shared with the guards made by `alone`
+    requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// the most requests that may be sent (the job's budget)
+    limit: Option<usize>,
 }
 
 #[derive(Default)]
@@ -331,7 +335,6 @@ struct GuardState {
     /// SHA-256 of each image that may be sent -> the pixels' it came from
     allowed: std::collections::HashMap<String, String>,
     sent: Vec<Value>,
-    requests: usize,
 }
 
 /// SHA-256 of an image's pixels, with its size and channels.
@@ -343,6 +346,19 @@ fn pixels_sha(m: &Mat) -> Result<String> {
 }
 
 impl Guard {
+    /// A guard that lets at most `limit` requests go.
+    pub fn with_limit(limit: Option<usize>) -> Guard {
+        Guard { limit, ..Guard::default() }
+    }
+
+    /// A guard for one review among several at once: it knows only the
+    /// images registered with it, and lists only what its own client sent,
+    /// so each image is recorded against the page it shows. The requests,
+    /// and their limit, are counted together.
+    pub fn alone(&self) -> Guard {
+        Guard { state: Default::default(), requests: self.requests.clone(), limit: self.limit }
+    }
+
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, GuardState>> {
         self.state.lock().map_err(|_| anyhow!("guard lock poisoned"))
     }
@@ -392,8 +408,13 @@ impl Guard {
                 None => bail!("refusing to send an image no crop or held view of the job made ({})", &sha[..12]),
             }
         }
+        // counted before it is sent, so that requests made at once can't
+        // pass the limit together
+        let spend = |n: usize| self.limit.is_none_or(|l| n < l).then_some(n + 1);
+        if self.requests.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, spend).is_err() {
+            bail!("the budget's model requests are spent");
+        }
         st.sent.extend(sent);
-        st.requests += 1;
         Ok(())
     }
 
@@ -404,7 +425,7 @@ impl Guard {
 
     /// Requests checked so far.
     pub fn requests(&self) -> usize {
-        self.lock().map(|st| st.requests).unwrap_or(0)
+        self.requests.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 

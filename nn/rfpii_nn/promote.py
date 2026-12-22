@@ -42,10 +42,19 @@ check) passes when, with the gold targets and §6.3's rule for E (every
 flagged miss, kinds 2 and 4, counts; none is allowed), `rfpii_nn.stage_d`'s
 three tests pass on stage E's runs (degraded copies: at least 5,000
 published pages), stage E's own checks flag no miss (no block the
-templates black and the networks don't), and DIR holds the passing
-results of the shortcut tests (shortcuts.json), of the weight reading
-(weights.json: every flag tested and dismissed or fixed) and of a round
-of live sampling (live.json: the job's leak-rate sample, HARNESS.md).
+templates black and the networks don't), DIR holds the passing results of
+the shortcut tests (shortcuts.json), of the weight reading (weights.json:
+every flag tested and dismissed or fixed) and of a round of live sampling
+(live.json: the job's leak-rate condition, HARNESS.md), and, by the
+owner's decisions of 22 December 2026:
+
+- that round was reviewed by **the product's cloud review** (a job the
+  owner runs); one reviewed by the local reviewer is reported, not counted;
+- the version was **trained from scratch without one county** (RUN's
+  run.json: M1 and M2 each from no earlier weights, the same county kept
+  out of both) and passes the county test on it (shortcuts.json). A round
+  that starts from weights that saw the county doesn't show what the
+  networks do on a county they never saw.
 
 No person looks. Prints JSON: aggregates only.
 
@@ -188,26 +197,58 @@ def stage_d(gt, summary, d, stage="D", stamps=disagree.STAMP_RULE):
     return g
 
 
-def stage_e(gt, summary, d, stamps=disagree.STAMP_RULE):
+def live_sampling(x):
+    """The round of live sampling (`rfpii_nn.live`): counted when the
+    product's cloud review made it, else only reported."""
+    by = x.get("review") or "none"
+    g = {"pass": bool(x.get("passes")) and by == "cloud", "review": by, "round_passes": bool(x.get("passes"))}
+    if by != "cloud":
+        g["why"] = "not a job reviewed by the product's cloud review: reported, not counted"
+    return g
+
+
+def untrained_county(run, shortcuts):
+    """The version was trained from scratch without one county, and reads
+    that county as well as others it never trained on: `run` its run.json,
+    `shortcuts` its shortcuts.json."""
+    if not run:
+        return {"pass": False, "why": "no run.json"}
+    parts = {m: run.get(m) or {} for m in ("m1", "m2")}
+    scratch = sorted(m for m, x in parts.items() if "init" in x and x["init"] is None)
+    out = [sorted((x.get("data") or {}).get("held_out_counties") or []) for x in parts.values()]
+    kept = bool(out[0]) and out[0] == out[1]
+    test = ((shortcuts or {}).get("tests") or {}).get("county") or {}
+    g = {"trained_from_scratch": scratch, "same_county_kept_out_of_both": kept, "county_test": bool(test.get("pass"))}
+    g["pass"] = len(scratch) == 2 and kept and g["county_test"]
+    if not g["pass"]:
+        g["why"] = ("started from an earlier round's weights" if len(scratch) < 2 else
+                    "no one county kept out of both M1 and M2" if not kept else "the county test failed or wasn't made")
+    return g
+
+
+def stage_e(gt, summary, d, stamps=disagree.STAMP_RULE, run=None):
     """Stage E: stage D's tests on stage E's runs (at least 5,000 degraded
-    copies published), its own checks flagging no miss, and the results in
-    `d` of the shortcut tests, the weight reading and a round of live
-    sampling, each of which must say it passed."""
+    copies published), its own checks flagging no miss, the results in `d`
+    of the shortcut tests and the weight reading, each of which must say it
+    passed, a round of live sampling with the cloud review, and a version
+    trained from scratch without one county (`run`: its run.json)."""
     g = stage_d(gt, summary, d, "E", stamps)
     if "planted_on_stage_d_output" in g:
         g["planted_on_stage_e_output"] = g.pop("planted_on_stage_d_output")
+    read = {}
     for name, key in (("shortcuts.json", "shortcut_tests"), ("weights.json", "weight_reading"), ("live.json", "live_sampling")):
         p = os.path.join(d, name) if d else None
         if p and os.path.exists(p):
-            x = load(p)
-            g[key] = {"pass": bool(x.get("passes")), "why": x.get("why")}
+            x = read[key] = load(p)
+            g[key] = live_sampling(x) if key == "live_sampling" else {"pass": bool(x.get("passes")), "why": x.get("why")}
         else:
             g[key] = {"pass": False, "why": "not measured"}
+    g["untrained_county"] = untrained_county(run, read.get("shortcut_tests"))
     g["pass"] = all(x["pass"] for k, x in g.items() if k != "pass")
     return g
 
 
-def gate(scores, summary, repeat, ms, review, d=None, e=None, stamps=disagree.STAMP_RULE):
+def gate(scores, summary, repeat, ms, review, d=None, e=None, stamps=disagree.STAMP_RULE, run=None):
     """Stages B, C, D and E: each check, and whether the stage passes."""
     gt = gold_targets(scores, repeat, ms)
     out = {}
@@ -219,13 +260,14 @@ def gate(scores, summary, repeat, ms, review, d=None, e=None, stamps=disagree.ST
         out[stage] = g
     out["D"] = stage_d(gt, summary, d, "D", stamps)
     if e is not None:
-        out["E"] = stage_e(gt, summary, e, stamps)
+        out["E"] = stage_e(gt, summary, e, stamps, run)
     return {"gold_targets": gt, "stamp_rule": stamps, "stages": out}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--run", required=True, help="a round's run folder: scores.json, report/summary.json, repeat.json, shadow.jsonl")
+    ap.add_argument("--run", required=True, help="a round's run folder: scores.json, report/summary.json, repeat.json, shadow.jsonl, "
+                                                 "and for stage E run.json")
     ap.add_argument("--report", help="the disagreement report to read (default RUN/report)")
     ap.add_argument("--review", help="`review measure`'s output on the test split")
     ap.add_argument("--stage-d", help="`rfpii_nn.stage_d`'s outputs: degraded.json, synthetic.json, plant.json")
@@ -236,8 +278,10 @@ def main(argv=None):
     a = ap.parse_args(argv)
     d = a.run
     rep = a.report or os.path.join(d, "report")
+    run = os.path.join(d, "run.json")
     res = gate(load(os.path.join(d, "scores.json")), load(os.path.join(rep, "summary.json")), load(os.path.join(d, "repeat.json")),
-               median_ms(os.path.join(d, "shadow.jsonl")), load(a.review) if a.review else None, a.stage_d, a.stage_e, a.stamp_rule)
+               median_ms(os.path.join(d, "shadow.jsonl")), load(a.review) if a.review else None, a.stage_d, a.stage_e, a.stamp_rule,
+               load(run) if os.path.exists(run) else None)
     json.dump(res, sys.stdout, indent=1)
     print()
     return 0
