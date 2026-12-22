@@ -68,7 +68,7 @@ are. Everything that makes a published form trustworthy stays as it is:
   edits of the JPEG), the pre-publish self-check, the leak check and the
   gates, which fail closed;
 - the manifest, the ledger, the signatures and `rfpii verify`;
-- the release gate and the 0.5% leak-rate bound of a job (HARNESS.md §8–9).
+- the release gate and the 0.5% leak-rate limit of a job (HARNESS.md §8–9).
 
 A network's answer is recorded in the manifest, the way the vision
 review's finds are (`vlm_found`), and `verify --rerun` replays it (§4).
@@ -371,7 +371,7 @@ change versioned, so scores stay comparable across rounds.
 | Character slots | gold IDs and phones | exact count on ≥ 98%; each boundary within 4 px |
 | Page class and turn | gold set | ≥ 99.5% |
 | Pages held | corpus | fewer than the teacher, with every page it publishes passing all the gates |
-| Leak rate | a job's random sample (HARNESS.md §8) | bounded below 0.5%, as now |
+| Leak rate | a job's review of every page, or its random sample (HARNESS.md §8) | at most 0.5%, as now |
 | Time per page | 4-core CPU | under 2 s for all four models |
 | Repeatability | `verify --reinfer` on the same machine | identical outputs |
 
@@ -594,9 +594,9 @@ the cloud reviewer on these pages.
 |---|---|---|
 | **A. Shadow** | runs beside the pipeline; its answers are recorded, compared, and used for nothing | no |
 | **B. Second opinion** | adds masks where it finds a field the pipeline left visible: the union of both, never less | no: it can only add |
-| **C. Local reviewer** | replaces the cloud review in `--vlm-audit` and the job's QA (find, then check, on crops): no model calls, no transfers abroad | no: the review only adds masks; the job's leak-rate sample stays |
+| **C. Local reviewer** | replaces the cloud review in `--vlm-audit` and the job's QA (find, then check, on crops): no model calls, no transfers abroad | no: the review only adds masks; the job's leak-rate condition stays |
 | **D. Held pages** | classifies held pages (M1), locates their fields (M2), gives their ink (M3) and splits their numbers (M4), locally; such pages publish only through every gate and are always reviewed (in a job by the cloud review, unless the local reviewer is at C) | no: they were held |
-| **E. Primary reader** | M1 picks the form, M2 places the fields, M3 gives the ink, M4 the characters; templates and OCR become checks against it: a block they black and the networks don't is a flagged miss, masked too (`union`, the default) or the page held (`hold`); a page they can't read is the networks' alone, and always reviewed | yes: from here a student miss is a leak, so this stage needs the strictest gate (teacher-mask recall 1.0 over at least 5,000 degraded pages, the owner's degraded-copy test, and a full round of live sampling). As built, no page publishes with less hidden than the templates would hide where they read it; the risk is on the pages they can't read |
+| **E. Primary reader** | M1 picks the form, M2 places the fields, M3 gives the ink, M4 the characters; templates and OCR become checks against it: a block they black and the networks don't is a flagged miss, masked too (`union`, the default) or the page held (`hold`); a page they can't read is the networks' alone, and always reviewed | yes: from here a student miss is a leak, so this stage needs the strictest gate (teacher-mask recall 1.0 over at least 5,000 degraded pages, the owner's degraded-copy test, a full round of live sampling reviewed by the product's cloud review, and a version trained from scratch without one county, §13). As built, no page publishes with less hidden than the templates would hide where they read it; the risk is on the pages they can't read |
 
 Each gate also counts the round's flagged disagreements against the
 student, as §6.3 sets out (milestone 3's rule): from B, flagged kind-1
@@ -639,7 +639,7 @@ templates stop being needed for new printings.
   a gold set across years, and a pilot (HARNESS.md) before each new set.
 - **A confident miss.** Networks fail without warning. Until stage E, a
   miss can't hide less than today; at stage E, the gates, the leak check
-  and the job's random sample stay in force.
+  and the job's review and leak-rate condition stay in force.
 - **Floating point across machines.** Handled by recording outputs (§4).
 - **Weight-space programming is a week old.** One unreviewed report, one
   preprint and one blog test; nothing yet on convolutional networks; the
@@ -1970,7 +1970,9 @@ Built (19 December 2026), as nn/README.md describes ("Milestone 6"):
   before the templates' blocks are added; flagged misses by kind); no
   flagged miss of kind 2 or 4; the shortcut tests; the weight reading;
   and a round of live sampling (a job, HARNESS.md §8; `rfpii_nn/live.py`
-  reads the job's report as counts).
+  reads the job's report as counts). Since 22 December 2026 (§13) that
+  round counts only if the cloud review made it, and the version must have
+  been trained from scratch without one county.
 - **Shortcut tests** (`rfpii_nn/shortcuts.py`), every round: the QR code,
   the header, the page border and the stamps covered with paper on the
   gold set's synthetic pages (fields under the cover not counted), the
@@ -2805,7 +2807,7 @@ decision. Stage by stage, with the gate §7 asks (as the owner decided on
 | **B. Second opinion** | §6.2's targets on the gold set (signatures T0's 0.940, IDs and phones 0.99, class and turn 0.995, names touched T0's 2, no results region, under 2 s and repeatable); the flagged rule (under 0.5% of fields, no page past §0's margin with agreed signatures exempt, no more than the round before); every leak planted on B's output found by B's additions (at least 199) | signatures 0.965 (S_3), IDs 0.986 (S_2), phones 0.985 (S_4), class and turn 0.993 (S_4), names 4 (S_4), regions 0 (all); flagged 0.068% of fields (S_4); 10 pages past the margin (S_3, S_4); 302 of 341 leaks (S_2) | signatures, regions, time, the flagged share; not the stage | M2 at 0.99 on numbers and M1 at 0.995, names as T0, no page past the margin, B's boxes finding every planted leak: rounds aimed at numbers and the printings M1 confuses, with a larger M2 or longer training | none open (the margin's exemption and the comments box are decided) |
 | **C. Local reviewer** | B's targets, and every leak planted found by the local review (at least 199) | 303 of 341, 0.89 (R1 with S_1); in this trial 0.82 of the leaks planted on P's output and on E's | no | a reviewer that finds every leak: its find step reaches 0.91 of those planted on P's pages and its check keeps 0.82; what it misses is mostly signatures and masks cut back | the owner's of 19 December (every planted leak; HARNESS.md's samples not grown for a weaker reviewer): growing the samples by 1/r would let a reviewer of known recall r stand in |
 | **D. Held pages** | at least 600 degraded copies published, every teacher block black on them, no results region touched; synthetic held-like pages at field recall 1.0; every planted leak found; §6.2's targets and the flagged rules, kind 3 (stamps, the owner's rule) under 0.5% of pages | 709 of 885 published (S_2, the first window); 0.835 of the teacher's blocks and no region touched (S_4); field recall 0.917 (S_3); 682 of 866 leaks (S_4); kind 3 2.84% of pages, stamps M2 misses on 14.1% of degraded pages (S_4) | pages published, regions; not the stage | M2 finding every field the teacher finds on a page that looks held, M3 covering every stroke of it, a review that finds every leak, the stamps found on held pages: none moved more than a point a round. Labels the teacher can't give (what a held page's fields really are) | none open (the stamp rule is decided) |
-| **E. Primary reader** | D's tests over at least 5,000 degraded pages; no flagged miss of kind 2 or 4; the shortcut tests; the weight reading; a round of live sampling with the job's review | S_4: 4,101 of 5,367 published, 0.881 of the teacher's blocks, 13,128 flagged misses, field recall 0.926, 1,084 of 1,412 leaks; the stamps shortcut failed; the reading passed; the live round failed (milestone 6). In this trial, on real pages, the networks alone hide 0.841 of the templates' blocks, with 6,315 flagged regions on 1,181 of 1,197 pages; the job with E fails the release gate as the job with the templates does | the weight reading; not the stage | everything D needs; the networks alone hiding every block the templates hide (or the owner's leave to count only the misses on pages the networks decide alone); a review of those pages that finds every leak; a live round that passes, which with this local reviewer no job does, whatever reads the pages | kinds 2 and 4 (all, or only on pages the networks decide alone); union or hold; live sampling with the local reviewer or a cloud round; 5,000 read or published (the template path is decided: keep the templates) |
+| **E. Primary reader** | D's tests over at least 5,000 degraded pages; no flagged miss of kind 2 or 4; the shortcut tests; the weight reading; a round of live sampling with the job's review | S_4: 4,101 of 5,367 published, 0.881 of the teacher's blocks, 13,128 flagged misses, field recall 0.926, 1,084 of 1,412 leaks; the stamps shortcut failed; the reading passed; the live round failed (milestone 6). In this trial, on real pages, the networks alone hide 0.841 of the templates' blocks, with 6,315 flagged regions on 1,181 of 1,197 pages; the job with E fails the release gate as the job with the templates does | the weight reading; not the stage | everything D needs; the networks alone hiding every block the templates hide (or the owner has since decided that every flagged miss counts, 22 December); a review of those pages that finds every leak; a live round with the cloud review that passes; a version trained from scratch without one county | none open (decided on 22 December 2026, §13; the template path on 21 December: keep the templates) |
 
 Against §0's test on the trial's real pages, part by part: (1) the
 networks alone hide 0.841 of the blocks the templates hide (E, with the
@@ -2882,8 +2884,8 @@ Decided by the owner on 19 December 2026:
   stage publishes, and is reported but not counted (§6.3, §7; a parameter
   of the gate, `--stamp-rule`, whose default is this rule).
 
-Still open (milestone 6; the safe choice is in force until the owner
-decides):
+Milestone 6 left five questions, answered by the owner on 22 December 2026
+(below); as they were put, with the safe choice in force until then:
 
 - **Kinds 2 and 4 at stage E.** §7 asks that no flagged miss of kind 2 or
   4 be left in the round's report before E. With the union (the default),
@@ -2936,13 +2938,45 @@ Decided by the owner on 21 December 2026, after milestone 7's trial:
   network at A; stages B to E off unless asked for, refused without
   `--nn-unpromoted`; no product default changed.
 
-The trial settles none of milestone 6's five questions above. It bears on
+The trial settled none of milestone 6's five questions above. It bore on
 the third (live sampling for E in the lab): run with the templates alone,
 the lab's job fails the same way as with E (three patterns open, the local
 reviewer finding something on most pages), so a lab round measures the
 local reviewer, not stage E; and the random sample was never counted under
 the local reviewer (a bug, fixed), which would not have changed the
-outcome. Whether a lab round counts for E's gate stays the owner's.
+outcome.
+
+Decided by the owner on 22 December 2026, milestone 6's five questions:
+
+- **Kinds 2 and 4 at stage E: count them all.** Every block the templates
+  black and the networks don't is a flagged miss, on every page the
+  templates read, and none may be left. As in force before.
+- **Union or hold at E: mask both.** The union stays the default: a block
+  either reading blacks is blacked, and a flagged miss doesn't hold its
+  page. As in force before.
+- **Live sampling for E: a job with the cloud review.** Stage E waits for a
+  job the owner runs with the product's own review, which sees redacted
+  crops only. A lab round with the local reviewer is still run and
+  reported, and doesn't count. `rfpii_nn/live.py` reads who reviewed from
+  the job's report (`review`), and `promote --stage-e` counts a passing
+  round only when the cloud review made it.
+- **The county test: a clean run before E.** A version must be trained from
+  scratch without one county before it can reach stage E, and read that
+  county as well as others it never trained on. The gate reads the version's
+  own `run.json` (M1 and M2 each started from no earlier weights, the same
+  county kept out of both) and the county test in `shortcuts.json`. The run
+  is made only once a version passes everything else: nothing is trained
+  for it now.
+- **E's 5,000 pages: published.** As in force before.
+
+No version is near E, so none of this changes what is registered. S_4,
+which failed E's gate already, fails the two new checks too: it starts from
+S_3 and S_1, which saw the county, and its live round was the lab's.
+
+The same day the owner made every page's review the default of a job, with
+its own leak limit (HARNESS.md §8 and §14). It applies to the local reviewer
+too, where a job uses one: stage C would review every page, unless the job
+file asks for the sample.
 
 ## Sources on weight-space programming
 

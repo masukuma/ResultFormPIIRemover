@@ -122,13 +122,16 @@ class StageEGateTest(unittest.TestCase):
                                   "gate": {"pages_needed": pages_needed, "stamp_rule": stamp_rule, "passes": published >= pages_needed}},
                 "synthetic.json": {"published": 150, "fields": 900, "field_recall": 1.0, "results_region_pages_touched": 0, "gate": {"passes": True}},
                 "plant.json": {"leaks": 210, "found": 210},
-                "shortcuts.json": {"passes": True}, "weights.json": {"passes": True}, "live.json": {"passes": True}}
+                "shortcuts.json": {"passes": True, "tests": {"county": {"pass": True}}}, "weights.json": {"passes": True},
+                "live.json": {"passes": True, "review": "cloud"}}
         for k, v in extra.items():
             docs[k.replace("_", ".")] = v
         for name, doc in docs.items():
             with open(os.path.join(d, name), "w") as f:
                 json.dump(doc, f)
         return d
+
+    RUN = {m: {"init": None, "data": {"held_out_counties": ["001"]}} for m in ("m1", "m2")}
 
     def test_each_test_can_fail_it(self):
         from .test_m4 import PlantedLeakGateTest
@@ -137,19 +140,37 @@ class StageEGateTest(unittest.TestCase):
         summary["gates"]["E"] = {"pass": True, "checks": {}}
         review = {"real": {"leaks": 300, "found": 300, "found_by_stage_b": 300}}
         with TempDir() as d:
-            r = promote.gate(scores, summary, rep, 250.0, review, None, self.files(d))
+            r = promote.gate(scores, summary, rep, 250.0, review, None, self.files(d), run=self.RUN)
             self.assertTrue(r["stages"]["E"]["pass"], r["stages"]["E"])
             self.assertIn("planted_on_stage_e_output", r["stages"]["E"])
             self.assertEqual(r["stamp_rule"], "real_misses")
             for kw in ({"published": 4999}, {"flagged_misses": 1}, {"pages_needed": 600, "published": 700}, {"stamp_rule": "all"},
-                       {"shortcuts_json": {"passes": False}}, {"weights_json": {"passes": False}}, {"live_json": {}}):
-                r = promote.gate(scores, summary, rep, 250.0, review, None, self.files(d, **kw))
+                       {"shortcuts_json": {"passes": False}}, {"weights_json": {"passes": False}}, {"live_json": {}},
+                       {"shortcuts_json": {"passes": True}}, {"live_json": {"passes": True, "review": "local"}}):
+                r = promote.gate(scores, summary, rep, 250.0, review, None, self.files(d, **kw), run=self.RUN)
                 self.assertFalse(r["stages"]["E"]["pass"], kw)
-            os.remove(os.path.join(d, "live.json"))
-            self.assertFalse(promote.gate(scores, summary, rep, 250.0, review, None, d)["stages"]["E"]["pass"])
+            os.remove(os.path.join(self.files(d), "live.json"))
+            self.assertFalse(promote.gate(scores, summary, rep, 250.0, review, None, d, run=self.RUN)["stages"]["E"]["pass"])
         summary["gates"]["E"] = {"pass": False, "checks": {"misses_flagged": {"pass": False}}}
         with TempDir() as d:
-            self.assertFalse(promote.gate(scores, summary, rep, 250.0, review, None, self.files(d))["stages"]["E"]["pass"])
+            self.assertFalse(promote.gate(scores, summary, rep, 250.0, review, None, self.files(d), run=self.RUN)["stages"]["E"]["pass"])
+
+    def test_a_lab_round_is_reported_and_not_counted(self):
+        g = promote.live_sampling({"passes": True, "review": "local"})
+        self.assertEqual((g["pass"], g["round_passes"], g["review"]), (False, True, "local"))
+        self.assertFalse(promote.live_sampling({"passes": True})["pass"])  # a round that doesn't say
+        self.assertFalse(promote.live_sampling({"passes": False, "review": "cloud"})["pass"])
+        self.assertTrue(promote.live_sampling({"passes": True, "review": "cloud"})["pass"])
+
+    def test_a_county_is_untrained_only_from_scratch(self):
+        ok = {"tests": {"county": {"pass": True}}}
+        run = lambda **kw: {m: {**self.RUN[m], **kw.get(m, {})} for m in ("m1", "m2")}
+        self.assertTrue(promote.untrained_county(run(), ok)["pass"])
+        for r, s in ((run(m2={"init": {"run": "s3"}}), ok),  # M2 from weights that saw the county
+                     (run(m1={"data": {"held_out_counties": []}}), ok), (run(m1={"data": {"held_out_counties": ["002"]}}), ok),
+                     (run(), {"tests": {"county": {"pass": False}}}), (run(), {}), (run(), None), (None, ok), ({}, ok),
+                     ({m: {"data": self.RUN[m]["data"]} for m in self.RUN}, ok)):  # a run that doesn't say where it started
+            self.assertFalse(promote.untrained_county(r, s)["pass"], (r, s))
 
     def test_batches_merge_into_one_gate(self):
         def part(published, covered, teacher, e=True, real=0):
@@ -419,7 +440,13 @@ class LiveSamplingTest(unittest.TestCase):
                 self.assertEqual(live.main([d]), 0)
         out = buf.getvalue()
         self.assertNotIn("name", out)
-        self.assertEqual(json.loads(out)["review"], "local")
+        self.assertEqual(json.loads(out)["review"], "none")
+
+    def test_who_reviewed_is_read_from_the_report(self):
+        for v, by in (({"by": "vision model", "host": "ollama.com", "on_this_machine": False}, "cloud"),
+                      ({"by": "vision model", "host": "localhost", "on_this_machine": True}, "local"),
+                      ({"by": "local reviewer"}, "local"), ({"by": None}, "none"), (None, "none")):
+            self.assertEqual(live.reviewer({"review": v}), by, v)
 
 
 if __name__ == "__main__":
