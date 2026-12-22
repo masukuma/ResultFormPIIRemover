@@ -446,7 +446,8 @@ public proxy, or set
 1. **Created**: the files are linked into `in/` (by their safe names, else
    by id), the forms counted and reserved, `controller.json` and `job.yaml`
    written from the account and the server's configuration (`held_pages`
-   from the account's setting, the models, a model-request budget of
+   from the account's setting, the models and how many pages they review at
+   once, `MODEL_CONCURRENCY_PER_JOB`, a model-request budget of
    `MODEL_REQUESTS_PER_FORM` per form, `JOB_TIMEOUT_SECS`, the platform's
    signing key). The job runs under the records and settings of that moment.
 2. **Running**: one `rfpii job job.yaml` process, in the job's folder and its

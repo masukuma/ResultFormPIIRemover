@@ -129,8 +129,9 @@ rfpii bundle public/x.pdf public/y.pdf --out bundle/ --public public \
 # names the inputs, the instructions (or a structured policy), the output
 # folder, the signing key, the controller record, the DPIA, the templates,
 # the models (an orchestrator and a vision model, on Ollama Cloud unless a
-# host is given) and whether held pages may go to the cloud model. Models
-# see only verified crops of published pages and, if allowed, views of held
+# host is given) and whether held pages may go to the cloud model. The
+# vision model reviews every published page, ten at once, unless the policy
+# says `vision_review: sample`. Models see only verified crops of published pages and, if allowed, views of held
 # ones; nothing is released unless every condition of the gate holds
 rfpii job job.yaml
 # A leak found on a released form: withdrawn, the incident recorded with

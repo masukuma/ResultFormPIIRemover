@@ -12,8 +12,8 @@
 //! dpia: {reference: ODPC/DPIA/2026/14, submitted_on: 2026-08-01, status: submitted}
 //! templates: /opt/rfpii/templates
 //! held_pages: cloud             # or local (stage D: rfpii's own networks, with `networks`), or none (the default)
-//! models: {orchestrator: [gpt-oss:120b, kimi-k2.6], vision: [gemma4:31b]}
-//! budget: {model_requests: 20000, hours: 12}
+//! models: {orchestrator: [gpt-oss:120b, kimi-k2.6], vision: [gemma4:31b], concurrency: 10}
+//! budget: {model_requests: 200000, hours: 24}
 //! networks: {models: /opt/rfpii/nn, second_opinion: true, local_review: true}   # optional (NEURAL.md §7)
 //! # or, stage E: {models: /opt/rfpii/nn, primary: true, misses: union}: the networks read every page, the templates check them
 //! ```
@@ -89,7 +89,7 @@ impl Dpia {
 
 /// The models of each role, in order of preference; Ollama Cloud unless a
 /// host is given (HARNESS.md §5).
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Models {
     #[serde(default)]
@@ -97,6 +97,21 @@ pub struct Models {
     #[serde(default)]
     pub vision: Vec<String>,
     pub host: Option<String>,
+    /// pages reviewed at once, and requests in flight (at least 1). Ollama
+    /// Cloud refused more than 12 at once from the account this was tested
+    /// with; jobs sharing an account share that.
+    #[serde(default = "ten")]
+    pub concurrency: usize,
+}
+
+fn ten() -> usize {
+    10
+}
+
+impl Default for Models {
+    fn default() -> Self {
+        Models { orchestrator: vec![], vision: vec![], host: None, concurrency: ten() }
+    }
 }
 
 /// rfpii's own networks (NEURAL.md §7), from a model folder whose files
@@ -178,6 +193,9 @@ impl JobFile {
             if names.iter().any(|n| n.trim().is_empty()) {
                 anyhow::bail!("{}: models.{} names an empty model; leave the list out for no model", path.display(), role);
             }
+        }
+        if j.models.concurrency == 0 {
+            anyhow::bail!("{}: models.concurrency is at least 1", path.display());
         }
         let dir = path.parent().unwrap_or(Path::new("."));
         let abs = |p: &Path| if p.is_absolute() { p.to_path_buf() } else { dir.join(p) };

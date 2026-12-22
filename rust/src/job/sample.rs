@@ -11,6 +11,12 @@
 //! a leak gives a group three chances to pass: those sizes let 9.3% of
 //! groups leaking at 0.5% through. A group of 700 pages or fewer is
 //! reviewed whole.
+//!
+//! Where every page is reviewed (the default, `vision_review: every_page`)
+//! nothing is left to estimate: a group of 800 pages or more passes if the
+//! pages found leaking, each fixed, are at most 0.5% of it (the owner's
+//! decision of 22 December 2026). A smaller group keeps the rule above.
+//!
 //! Samples are spread over a group's folders in proportion to their size,
 //! and drawn with Python's `random.sample` from a recorded seed, so anyone
 //! can draw the same ones.
@@ -34,6 +40,39 @@ pub const SAMPLE: [usize; 3] = [700, 1150, 1550];
 /// Confirmed leaks of one kind in a group that make a pattern.
 pub const PATTERN: usize = 3;
 
+/// Pages from which a group reviewed whole is held to a share of its pages
+/// (one in `LEAK_ONE_IN`, `LEAK_RATE`) and not to `PATTERN` leaks.
+pub const WHOLE: usize = 800;
+const LEAK_ONE_IN: usize = 200;
+
+/// Whether a group of `n` pages is held to a share of them.
+pub fn by_share(n: usize, every_page: bool) -> bool {
+    every_page && n >= WHOLE
+}
+
+/// The most leaking pages a group of `n` may have: 0.5% of them where every
+/// page of a group of `WHOLE` or more is reviewed, else fewer than a pattern.
+pub fn most_leaks(n: usize, every_page: bool) -> usize {
+    if by_share(n, every_page) { n / LEAK_ONE_IN } else { PATTERN - 1 }
+}
+
+/// The most leaking pages of one kind among `looked` pilot pages that a
+/// group held to a share of its pages may have: more, and a rate of 0.5%
+/// would give so many less than 5% of the time (Poisson), so the group is
+/// unlikely to pass and the pilot says so first. 2 in up to 163 pages, 5 in
+/// 500.
+pub fn most_in_pilot(looked: usize) -> usize {
+    let mean = looked as f64 * LEAK_RATE;
+    let (mut term, mut k) = ((-mean).exp(), 0);
+    let mut upto = term;
+    while k < PATTERN - 1 || 1.0 - upto >= 0.05 {
+        k += 1;
+        term *= mean / k as f64;
+        upto += term;
+    }
+    k
+}
+
 /// Pages of a group of `n` to review at random, after `leaks` leaks found
 /// in its sample: all of them if the group has 700 or fewer, else 700,
 /// 1,150 or 1,550. None once the leaks are a pattern.
@@ -51,9 +90,11 @@ pub fn bound(reviewed: usize, leaks: usize) -> Option<f64> {
 
 /// Whether reviewing `reviewed` of `n` pages at random, `leaks` of them
 /// leaking (each fixed), bounds the group's leak rate: every page was
-/// looked at, or the sample reached the size for the leaks found.
-pub fn bounded(n: usize, reviewed: usize, leaks: usize) -> bool {
-    leaks < PATTERN && (reviewed >= n || SAMPLE.get(leaks).is_some_and(|&k| reviewed >= k))
+/// looked at, or the sample reached the size for the leaks found. With
+/// `every_page`, a group of `WHOLE` or more must have been looked at whole,
+/// and no more than `most_leaks` of its pages leaking.
+pub fn bounded(n: usize, reviewed: usize, leaks: usize, every_page: bool) -> bool {
+    leaks <= most_leaks(n, every_page) && (reviewed >= n || !by_share(n, every_page) && SAMPLE.get(leaks).is_some_and(|&k| reviewed >= k))
 }
 
 /// Pilot pages per group of the sizes given: 2% of each, at least 20 (or
@@ -144,7 +185,7 @@ mod tests {
 
     #[test]
     fn a_group_leaking_at_half_a_percent_passes_at_most_5_percent_of_the_time() {
-        let pass = |p: f64| pass_probability(1_000_000, p, &sample_size, &bounded);
+        let pass = |p: f64| pass_probability(1_000_000, p, &sample_size, &|n, k, leaks| bounded(n, k, leaks, false));
         let at = pass(LEAK_RATE);
         assert!(at <= 0.05, "{}", at);
         assert!((at - 0.0469).abs() < 0.0005, "{}", at);
@@ -169,16 +210,30 @@ mod tests {
         assert!((bound(600, 0).unwrap() - 3.0 / 600.0).abs() < 1e-5);
         // three leaks are a pattern: no sample size bounds that
         assert_eq!(sample_size(50_000, 3), None);
-        assert!(!bounded(50_000, 50_000, 3));
+        assert!(!bounded(50_000, 50_000, 3, false));
         // a group of 700 pages or fewer is reviewed whole
         assert_eq!(sample_size(700, 0), Some(700));
         assert_eq!(sample_size(450, 2), Some(450));
-        assert!(bounded(450, 450, 2) && !bounded(450, 449, 0));
+        assert!(bounded(450, 450, 2, false) && !bounded(450, 449, 0, false));
         assert_eq!(sample_size(800, 2), Some(800));
         // a stage's own bound below 0.5% is not enough: the size is
-        assert!(!bounded(6608, 600, 0) && bounded(6608, 700, 0));
-        assert!(!bounded(6608, 700, 1) && !bounded(6608, 950, 1) && bounded(6608, 1150, 1));
-        assert!(!bounded(6608, 1260, 2) && bounded(6608, 1550, 2));
+        assert!(!bounded(6608, 600, 0, false) && bounded(6608, 700, 0, false));
+        assert!(!bounded(6608, 700, 1, false) && !bounded(6608, 950, 1, false) && bounded(6608, 1150, 1, false));
+        assert!(!bounded(6608, 1260, 2, false) && bounded(6608, 1550, 2, false));
+    }
+
+    #[test]
+    fn a_group_reviewed_whole_is_held_to_half_a_percent_of_its_pages() {
+        // from 800 pages: at most 0.5% leaking, and no page left out
+        assert_eq!((most_leaks(800, true), most_leaks(6608, true), most_leaks(50_000, true)), (4, 33, 250));
+        assert!(bounded(50_000, 50_000, 250, true) && !bounded(50_000, 50_000, 251, true));
+        assert!(!bounded(50_000, 49_999, 0, true) && !bounded(50_000, 1550, 0, true));
+        assert!(bounded(800, 800, 4, true) && !bounded(800, 800, 5, true));
+        // a smaller group keeps the limit of a sampled one: three leaks fail
+        assert_eq!(most_leaks(799, true), PATTERN - 1);
+        assert!(bounded(799, 799, 2, true) && !bounded(799, 799, 3, true));
+        // the pilot's: about what 0.5% gives, never under a pattern's
+        assert_eq!([0, 20, 163, 164, 500].map(most_in_pilot), [2, 2, 2, 3, 5]);
     }
 
     #[test]

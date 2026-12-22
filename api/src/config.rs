@@ -47,6 +47,11 @@ pub struct Config {
     /// Model requests a job may make per form it is given (its budget)
     #[arg(long, env = "MODEL_REQUESTS_PER_FORM", default_value_t = 40)]
     pub model_requests_per_form: u64,
+    /// Pages a job has the vision model review at once. Every worker's job
+    /// takes this many, and they share the model account: Ollama Cloud
+    /// refused more than 12 at once from the account this was tested with
+    #[arg(long, env = "MODEL_CONCURRENCY_PER_JOB", default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..))]
+    pub model_concurrency_per_job: u32,
     /// Wall-clock limit of one job, in seconds
     #[arg(long, env = "JOB_TIMEOUT_SECS", default_value_t = 12 * 3600)]
     pub job_timeout_secs: u64,

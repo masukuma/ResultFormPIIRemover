@@ -272,17 +272,23 @@ fn a_job_without_a_dpia_stops_at_staging_and_says_why() {
 struct Host {
     url: String,
     requests: std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+    /// the most requests it was answering at once
+    peak: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
-fn host(answer: impl Fn(&str, &Value) -> Value + Send + 'static) -> Host {
+fn host(answer: impl Fn(&str, &Value) -> Value + Send + Sync + 'static) -> Host {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::io::{BufRead, BufReader, Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.2:0").unwrap();
     let url = format!("http://127.0.0.2:{}", listener.local_addr().unwrap().port());
     let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = requests.clone();
+    let (now, peak) = (std::sync::Arc::new(AtomicUsize::new(0)), std::sync::Arc::new(AtomicUsize::new(0)));
+    let (seen, most, answer) = (requests.clone(), peak.clone(), std::sync::Arc::new(answer));
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             let Ok(mut conn) = conn else { break };
+            let (seen, now, most, answer) = (seen.clone(), now.clone(), most.clone(), answer.clone());
+            std::thread::spawn(move || {
             let mut r = BufReader::new(conn.try_clone().unwrap());
             let (mut line, mut len) = (String::new(), 0usize);
             r.read_line(&mut line).unwrap();
@@ -303,6 +309,7 @@ fn host(answer: impl Fn(&str, &Value) -> Value + Send + 'static) -> Host {
             let body: Value = serde_json::from_slice(&body).unwrap();
             let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
             seen.lock().unwrap().push((path.clone(), body.clone()));
+            most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
             let reply = if path == "/api/show" {
                 json!({"capabilities": ["completion", "vision"]})
             } else {
@@ -312,13 +319,15 @@ fn host(answer: impl Fn(&str, &Value) -> Value + Send + 'static) -> Host {
                 };
                 json!({"message": {"role": "assistant", "content": content}, "prompt_eval_count": 100, "eval_count": 10})
             };
+            now.fetch_sub(1, SeqCst);
             let data = serde_json::to_vec(&reply).unwrap();
             let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len());
             conn.write_all(head.as_bytes()).unwrap();
             conn.write_all(&data).unwrap();
+            });
         }
     });
-    Host { url, requests }
+    Host { url, requests, peak }
 }
 
 /// What a request asks, by the fields its answer must have.
@@ -523,6 +532,187 @@ fn a_job_asking_to_hide_names_is_redacted_but_not_released() {
     canaries(&root, &h);
 }
 
+/// `n` more synthetic forms in the job's `in/More`, no two files the same.
+fn more_forms(root: &Path, n: usize) {
+    std::fs::create_dir_all(root.join("in/More")).unwrap();
+    let scans: Vec<_> = (0..n.div_ceil(40)).map(|k| simulate_scan(&filled_form(10 + k as u64).unwrap(), k as u64, 2.0, 1.3).unwrap().0).collect();
+    for i in 0..n {
+        std::fs::write(root.join(format!("in/More/m{:04}.jpg", i)), io::encode(&scans[i / 40], "jpg", 55 + (i % 40) as i32).unwrap()).unwrap();
+    }
+}
+
+/// A job's lines with the stub models, `policy` and `budget`, whose DPIA is
+/// approved: what the release gate decides is then the review's.
+fn reviewed_job(h: &Host, more: &str) -> String {
+    format!("dpia: {{reference: ODPC/DPIA/2026/6, status: approved}}\nmodels: {{orchestrator: [orch], vision: [eyes], host: \"{}\", concurrency: 3}}\n{}", h.url, more)
+}
+
+#[test]
+fn pages_are_reviewed_at_once_and_each_image_recorded_against_its_page() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let root = tmpdir("job-parallel");
+    // the first two pages asked about show a "signature" each, and the
+    // first of them is answered last
+    let finds = std::sync::Arc::new(AtomicUsize::new(0));
+    let f = finds.clone();
+    let h = host(move |_, body| match asks(body) {
+        "pilot note" => json!({"note": "all well", "groups": []}),
+        "find" => {
+            let k = f.fetch_add(1, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis([1500, 600].get(k).copied().unwrap_or(300)));
+            json!(if k < 2 { "[{\"box_2d\": [940, 100, 960, 300], \"label\": \"signature\"}]" } else { "[]" })
+        }
+        "check" => json!({"unmasked_signature": true, "complete_number": false, "what": "a scribble"}),
+        "remedy" => json!({"choice": "spot_masks", "why": "two leaks"}),
+        _ => json!({"kind": "blank", "turned": false, "cut_off": false, "faint": false, "declaration_visible": false, "agents_visible": false, "action": "people"}),
+    });
+    let job = job_setup(&root, &reviewed_job(&h, ""));
+    more_forms(&root, 4);
+    let (rc, out) = rfpii(&["job", s(&job)]);
+    assert_eq!(rc, 2, "{}", out); // the blank page stays held
+    let r = read(&root.join("out/report.json"));
+    let g = &r["groups"][0];
+    // every page, by default, and both leaks fixed: released
+    assert!(r["policy"]["words"].to_string().contains("vision review: every published page"));
+    assert_eq!((g["published"].as_u64(), g["released"].as_u64(), g["findings"].as_u64()), (Some(7), Some(7), Some(2)), "{}", serde_json::to_string_pretty(&g["gate"]).unwrap());
+    assert_eq!(r["review"], json!({"by": "vision model", "model": "eyes", "host": "127.0.0.2", "on_this_machine": false}));
+    // several at once, never more than the job file allows
+    let peak = h.peak.load(SeqCst);
+    assert!((2..=3).contains(&peak), "{} at once", peak);
+    // each review lists the images of its own page's crop, and no other's
+    let crops: Vec<Value> = events(&root, "tool").into_iter().filter(|e| e["tool"] == "crop").collect();
+    let reviews: Vec<Value> = events(&root, "model").into_iter().filter(|e| e["purpose"] == "review").collect();
+    assert_eq!(reviews.len(), 9); // the two masked again are reviewed again
+    for e in &reviews {
+        let own: Vec<&str> = crops.iter().filter(|c| c["args"]["document"] == e["document"]).filter_map(|c| c["pixels_sha256"].as_str()).collect();
+        let sent = e["images_sent"].as_array().unwrap();
+        assert!(!sent.is_empty() && sent.iter().all(|i| own.contains(&i["from"].as_str().unwrap())), "{}", e);
+    }
+    canaries(&root, &h);
+    // the transfers say the same, page by page
+    let transfers: Vec<Value> = std::fs::read_to_string(root.join("out/staging/transfers.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).filter(|t: &Value| t["purpose"] == "review of a published page").collect();
+    assert_eq!(transfers.len(), reviews.len());
+    for e in &reviews {
+        let shas: Vec<&Value> = e["images_sent"].as_array().unwrap().iter().map(|i| &i["sha256"]).collect();
+        let t = transfers.iter().find(|t| t["id"] == e["transfer"]).unwrap();
+        assert!(t["document"] == e["document"] && t["images_sha256"].as_array().unwrap().iter().collect::<Vec<_>>() == shas, "{} {}", t, e);
+    }
+    // the findings are journalled in the order of the pages, not the replies
+    let found: Vec<String> = events(&root, "decision").iter().filter(|e| e["choice"] == "finding").map(|e| e["document"].as_str().unwrap().to_string()).collect();
+    assert_eq!(found.len(), 2);
+    let plan = read(&root.join("out/plan.json"));
+    let order: Vec<&str> = plan["plan"]["groups"][0]["units"].as_array().unwrap().iter().map(|u| u["rel"].as_str().unwrap()).collect();
+    let at = |d: &str| order.iter().position(|o| *o == d).unwrap();
+    assert!(at(&found[0]) < at(&found[1]), "{:?} in {:?}", found, order);
+}
+
+#[test]
+fn a_group_held_for_its_leaks_is_held_when_the_job_is_run_again() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let root = tmpdir("job-again");
+    let finds = std::sync::Arc::new(AtomicUsize::new(0));
+    let f = finds.clone();
+    let h = host(move |_, body| match asks(body) {
+        "pilot note" => json!({"note": "all well", "groups": []}),
+        "find" if f.fetch_add(1, SeqCst) < 3 => json!("[{\"box_2d\": [940, 100, 960, 300], \"label\": \"signature\"}]"),
+        "find" => json!("[]"),
+        "check" => json!({"unmasked_signature": true, "complete_number": false, "what": "a scribble"}),
+        "remedy" => json!({"choice": "spot_masks", "why": "asked only of fewer than three"}),
+        _ => json!({"kind": "blank", "turned": false, "cut_off": false, "faint": false, "declaration_visible": false, "agents_visible": false, "action": "people"}),
+    });
+    let job = job_setup(&root, &reviewed_job(&h, ""));
+    // three forms, each leaking once: a pattern; masked, but held
+    let mut defect = Vec::new();
+    for run in 0..2 {
+        assert_eq!(rfpii(&["job", s(&job)]).0, 2);
+        let g = &read(&root.join("out/report.json"))["groups"][0];
+        // the second run finds nothing: the first's leaks still count
+        assert_eq!((g["released"].as_u64(), g["patterns"].as_array().map(|p| p.len()), g["patterns"][0]["leaks"].as_u64()), (Some(0), Some(1), Some(3)), "run {}: {}", run, g);
+        if run == 1 {
+            assert_eq!(g["findings"].as_u64(), Some(0));
+            assert_eq!(std::fs::read(root.join("out/defects/photo-signature.json")).unwrap(), defect);
+        }
+        defect = std::fs::read(root.join("out/defects/photo-signature.json")).unwrap();
+    }
+    assert!(finds.load(SeqCst) > 6);
+}
+
+#[test]
+fn a_vision_model_that_stops_answering_stops_the_job_and_loses_nothing() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let root = tmpdir("job-outage");
+    let down = std::sync::Arc::new(AtomicBool::new(true));
+    let d = down.clone();
+    let h = host(move |_, body| match asks(body) {
+        "pilot note" => json!({"note": "all well", "groups": []}),
+        "find" if d.load(SeqCst) => json!("I'm sorry, I can't help with that"),
+        "find" => json!("[]"),
+        _ => json!({"kind": "blank", "turned": false, "cut_off": false, "faint": false, "declaration_visible": false, "agents_visible": false, "action": "people"}),
+    });
+    // a budget short of a request a page is refused before anything runs
+    let job = job_setup(&root, &reviewed_job(&h, "budget: {model_requests: 3}\n"));
+    assert_eq!(rfpii(&["job", s(&job)]).0, 2);
+    let o = root.join("out");
+    assert!(read(&o.join("report.json"))["stopped"].as_str().unwrap().contains("reviewing every page takes at least one model request each for 4 documents and the budget is 3"));
+    assert!(!o.join("staging/North/f1.pdf").exists());
+    // ten pages in a row unanswered: the job stops, with every page staged
+    // and none quarantined
+    let job = job_setup(&root, &reviewed_job(&h, "budget: {model_requests: 500}\n"));
+    more_forms(&root, 8);
+    let (rc, text) = rfpii(&["job", s(&job)]);
+    assert!(rc == 1 && text.contains("10 pages in a row could not be reviewed") && text.contains("isn't JSON"), "{}", text);
+    let staged = |dir: &str| walk(&o.join(dir)).iter().filter(|p| p.extension().is_some_and(|x| x == "pdf")).count();
+    assert_eq!((staged("staging"), staged("quarantine"), staged("public")), (11, 0, 0));
+    // answering again: the same pages are reviewed and released
+    down.store(false, SeqCst);
+    assert_eq!(rfpii(&["job", s(&job)]).0, 2);
+    let g = &read(&o.join("report.json"))["groups"][0];
+    assert_eq!((g["released"].as_u64(), staged("public")), (Some(11), 11), "{}", g["gate"]);
+}
+
+/// Every file under `dir`.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().flat_map(|e| if e.path().is_dir() { walk(&e.path()) } else { vec![e.path()] }).collect()
+}
+
+#[test]
+#[ignore = "800 forms: several minutes"]
+fn a_large_group_reviewed_whole_is_released_with_up_to_half_a_percent_leaking() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let root = tmpdir("job-large");
+    // four pages in 803 leak, after the pilot: three were a pattern, and
+    // held the group, when a sample was all that was looked at
+    let finds = std::sync::Arc::new(AtomicUsize::new(0));
+    let f = finds.clone();
+    let h = host(move |_, body| match asks(body) {
+        "pilot note" => json!({"note": "all well", "groups": []}),
+        "find" if [100, 200, 300, 400].contains(&f.fetch_add(1, SeqCst)) => json!("[{\"box_2d\": [940, 100, 960, 300], \"label\": \"signature\"}]"),
+        "find" => json!("[]"),
+        "check" => json!({"unmasked_signature": true, "complete_number": false, "what": "a scribble"}),
+        "remedy" => json!({"choice": "pattern", "why": "asked only of a smaller group"}),
+        _ => json!({"kind": "blank", "turned": false, "cut_off": false, "faint": false, "declaration_visible": false, "agents_visible": false, "action": "people"}),
+    });
+    let job = job_setup(&root, &reviewed_job(&h, ""));
+    more_forms(&root, 800);
+    assert_eq!(rfpii(&["job", s(&job)]).0, 2);
+    let r = read(&root.join("out/report.json"));
+    let g = &r["groups"][0];
+    assert_eq!((g["published"].as_u64(), g["released"].as_u64(), g["quarantined"].as_u64()), (Some(803), Some(803), Some(0)), "{}", serde_json::to_string_pretty(&g["gate"]).unwrap());
+    let lr = &g["leak_rate"];
+    assert_eq!((lr["population"].as_u64(), lr["sampled"].as_u64(), lr["leaks"].as_u64(), lr["by_share"].as_bool(), lr["met"].as_bool()), (Some(803), Some(803), Some(4), Some(true), Some(true)));
+    assert_eq!(g["patterns"], json!([]));
+    assert!(std::fs::read_to_string(root.join("out/report.md")).unwrap().contains("0.50% found leaking (4 of 803; 803 reviewed)"));
+    // run again, with two leaks more (at finds 300 and 400, on pages the
+    // first run found clean): its four count too, and the group is held,
+    // though each was masked
+    finds.store(250, SeqCst);
+    assert_eq!(rfpii(&["job", s(&job)]).0, 2);
+    let g = &read(&root.join("out/report.json"))["groups"][0];
+    let c4 = g["gate"].as_array().unwrap().iter().find(|c| c["condition"].as_str().unwrap().starts_with("4.")).unwrap();
+    assert_eq!((g["released"].as_u64(), g["leak_rate"]["leaks"].as_u64()), (Some(0), Some(6)), "{}", g["leak_rate"]);
+    assert!(c4["ok"] == false && c4["why"].as_str().unwrap().starts_with("803 of 803 pages reviewed, 6 leaking (at most 4)"), "{}", c4);
+}
+
 #[test]
 fn a_held_view_sent_abroad_is_recorded_even_when_the_reply_is_unreadable() {
     let root = tmpdir("job-garbled");
@@ -556,11 +746,11 @@ fn a_held_view_sent_abroad_is_recorded_even_when_the_reply_is_unreadable() {
 }
 
 #[test]
-fn a_job_reviewed_locally_counts_its_random_sample() {
+fn a_job_reviewed_locally_counts_what_it_reviewed() {
     // Stage C (NEURAL.md §7): the local reviewer is the job's review, with no
-    // vision model named. The pages below the risk threshold are its random
-    // sample (all of them, a group this small), and the release gate's
-    // leak-rate bound reads how many it reviewed and found leaking. Needs the
+    // vision model named. Every page is reviewed (the default), and the
+    // release gate's leak-rate condition reads how many of those below the
+    // risk threshold it reviewed and found leaking. Needs the
     // weights, which are not in git: runs when RFPII_NN_MODELS names a model
     // folder holding R1, as tests/nn_golden.rs does, and says so when not.
     let Some(models) = std::env::var_os("RFPII_NN_MODELS").map(PathBuf::from) else {
@@ -577,21 +767,22 @@ fn a_job_reviewed_locally_counts_its_random_sample() {
     assert!(rc == 0 || rc == 2, "{}", out);
     let r = read(&root.join("out/report.json"));
     let g = &r["groups"][0];
+    assert_eq!(r["review"], json!({"by": "local reviewer"}));
     let lr = &g["leak_rate"];
     let (population, sampled, leaks) = (lr["population"].as_u64().unwrap(), lr["sampled"].as_u64().unwrap(), lr["leaks"].as_u64().unwrap());
-    assert!(population > 0, "no page below the risk threshold to sample: {}", g);
+    assert!(population > 0, "no page below the risk threshold: {}", g);
     assert_eq!(sampled, population, "{}", lr);
     // each of them reviewed by the local reviewer (in the pilot or in QA),
-    // the sample's decision in the journal
+    // the count's decision in the journal
     let reviews = events(&root, "tool").iter().filter(|e| e["tool"] == "local review").count() as u64;
     assert!(reviews >= sampled, "{} local reviews, {} sampled", reviews, sampled);
-    let said = format!("{} of {} pages reviewed at random, {} with leaks", sampled, population, leaks);
-    assert!(events(&root, "decision").iter().any(|e| e["phase"] == "qa" && e["choice"] == "sample" && e["reasons"][0] == said.as_str()), "{}", said);
+    let said = format!("{} of {} pages below the risk threshold reviewed, {} with leaks", sampled, population, leaks);
+    assert!(events(&root, "decision").iter().any(|e| e["phase"] == "qa" && e["choice"] == "every page" && e["reasons"][0] == said.as_str()), "{}", said);
     // the gate's condition 4 reads the count; nothing went to a model
     let c4 = g["gate"].as_array().unwrap().iter().find(|c| c["condition"].as_str().unwrap().starts_with("4.")).unwrap();
     if c4["ok"] == false {
         let why = c4["why"].as_str().unwrap();
-        assert!(why.starts_with("leaks not fixed") || why.starts_with(&format!("{} of {} pages reviewed at random", sampled, population)), "{}", c4);
+        assert!(why.starts_with("leaks not fixed") || why.starts_with(&format!("{} of {} pages below the risk threshold reviewed", sampled, population)), "{}", c4);
     }
     assert!(events(&root, "model").is_empty());
 }

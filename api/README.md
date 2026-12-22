@@ -103,6 +103,7 @@ Each setting is an environment variable and a flag of the same name
 | `VISION_MODELS` | `gemma4:31b` | vision models, in order of preference; empty for none (then the release gate holds every form) |
 | `KENYA_HOSTS` | none | model hosts in Kenya: calls to them are not transfers abroad |
 | `MODEL_REQUESTS_PER_FORM` | `40` | a job's model-request budget, per form |
+| `MODEL_CONCURRENCY_PER_JOB` | `5` | pages a job has the vision model review at once. Every running job takes as many, and they share the model account: keep workers × this within what it allows (Ollama Cloud refused more than 12 at once from the account this was tested with) |
 | `JOB_TIMEOUT_SECS` | `43200` | a job's wall-clock limit |
 | `FREE_FORMS` | `5` | free forms every account has once (never renewed); after them, forms come from packages |
 | `PACKAGE_FORMS` | `100` | forms in a package (beyond the free forms, forms are sold in packages) |

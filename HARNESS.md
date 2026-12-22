@@ -52,8 +52,9 @@ models:                       # Ollama Cloud unless a host is given; see §5
   orchestrator: [kimi-k2.6, gpt-oss:120b]
   vision: [gemma4:31b]
   host: https://ollama.com
+  concurrency: 10             # pages reviewed at once (default 10; §5)
 held_pages: cloud             # held pages go to the vision model too (§4.7, §7); default none
-budget: {model_requests: 20000, hours: 12}
+budget: {model_requests: 200000, hours: 24}
 certificate: /keys/signer.p12 # optional: PDFs digitally signed ($RFPII_CERT_PASSWORD)
 kenya_hosts: []               # model hosts in Kenya: calls to them are not transfers abroad
 ```
@@ -130,7 +131,7 @@ against this schema. Each field maps to `rfpii` flags:
 | `stamps` | `bands` (default: a number's line, or a line through a signature row's middle, hidden across a stamp; the rest verified) · `protected` | — · `--keep-stamps` |
 | `signatures` | `band` (only value) | — |
 | `uncertain_tables` | `widen` (default) · `hold` · `hide_columns_if_reviewed` | `--strict-structure` · `--vlm-rescue --vlm-audit` |
-| `vision_review` | `sample` (default, §8) · `every_page` | — · `--vlm-audit` |
+| `vision_review` | `every_page` (default) · `sample` (§8) | none: the job's own review |
 | `per_page` | `auto` (scans of many forms per file) · `yes` · `no` | `--per-page` |
 
 Some instructions, and what they compile to:
@@ -167,12 +168,13 @@ a free tool-calling loop (`rust/src/job/models.rs`):
 - the orchestrator compiles the instructions into the policy (§3), writes
   the pilot note, sorts held pages from their diagnostics when their images
   stay on the machine, and may call a group's confirmed leaks a pattern
-  (never the reverse: three of a kind are a pattern whatever it says);
+  (never the reverse: past the limit of §4.6 they are a pattern whatever it
+  says);
 - the vision model reviews crops of published pages (§4.5), sorts held
   pages from their triage views, and locates the fields of a held page of
   the right form (§4.7).
 
-Code does everything else: which pages are sampled, what is redacted again,
+Code does everything else: which pages are reviewed, what is redacted again,
 what is quarantined, what is released. A loop of the orchestrator with the
 phase's tools, a step limit and a share of the budget, as first designed,
 is left for when the fixed points prove too narrow.
@@ -242,7 +244,10 @@ Code checks the plan against the machine and refuses one that can't fit:
   - the pilot found no confirmed leak that remediation (§4.6) couldn't
     clear;
   - each group's publish rate is within what the plan expected (in v1: at
-    least half of its pilot published).
+    least half of its pilot published);
+  - in a group of 800 pages or more reviewed whole, no kind of leak shows
+    on more pilot pages than a rate of 0.5% would explain (2 of up to 163
+    pages, 5 of 500; a smaller group, 2): more is a pattern (§4.6).
 
   A group that fails is set to "review only": it is run, but nothing from
   it is released until its problem is understood.
@@ -278,8 +283,17 @@ three parts.
   characters than its group's.
 
 **Visual review** (vision model, published crops only):
-- every page above a risk threshold, and a random sample from each group
+- every published page (the default), or, with `vision_review: sample`,
+  every page above a risk threshold and a random sample from each group
   (§8);
+- several pages at once (`models.concurrency`, §5). Each review has its own
+  guard, so every image sent is recorded against the page it shows, and
+  what was found is journalled in the order of the pages, whichever reply
+  came first;
+- a page whose review can't be read is quarantined. Ten such pages in a row
+  mean the model, the account or the budget has given out, not the pages:
+  the job stops with an error and everything staged stays in `staging/`,
+  for the next run to go on from;
 - each crop is a page's officer block or agents' table, as published;
 - **find, then check**, as `--vlm-audit` does: the finder names spots that
   break the policy's rules, and the checker confirms each on a zoomed crop.
@@ -306,7 +320,11 @@ The orchestrator handles each confirmed finding.
   the prompt's hash, the hash of the image it saw). `verify --rerun`
   replays them, and the page is checked again.
 - **A pattern.** Three or more confirmed leaks of one kind in a group, or a
-  risk signal that every confirmed leak shares, make a pattern. Then:
+  risk signal that every confirmed leak shares, make a pattern. In a group
+  of 800 pages or more reviewed whole, it takes leaks of one kind on more
+  than 0.5% of its pages (§8), and the orchestrator isn't asked: every page
+  has been looked at, so none is left that could share the fault unseen.
+  Then:
   - every page with that signal is reviewed, or all of them go to
     `quarantine/`;
   - a **defect** is written: what leaks, the signal that finds it, the pages
@@ -399,7 +417,14 @@ The report is described in §10.
   - temperature 0;
   - a JSON schema in `format`;
   - backoff on 429;
-  - a shared limit on concurrent requests (`--vlm-concurrency`).
+  - a shared limit on concurrent requests (`--vlm-concurrency`; in a job,
+    `models.concurrency`, 10 unless set). Ollama Cloud refused more than 12
+    at once from the account this was tested with, and jobs running side by
+    side share that: the API gives each job 5
+    (`MODEL_CONCURRENCY_PER_JOB`).
+- **The budget** (`budget.model_requests`) is a hard limit, counted before
+  each request leaves, over all the reviews running. A job that would review
+  every page with less than one request a document is refused at the plan.
 - **An unreadable reply** counts as a finding in QA, and as "no
   decision" in a phase. Either way it is the safe side.
 - **Every model is chosen by measurement (§11), not by name.** That is how
@@ -466,7 +491,7 @@ Code checks each write tool's preconditions:
   All must fail. A test over a job's journal finds no image hash that
   isn't a logged crop or held view, and no run of 5 digits in any prompt.
 
-## 8. Risk signals and sampling
+## 8. Risk signals, review and sampling
 
 **Signals,** from what the 2013 checks found:
 
@@ -480,9 +505,34 @@ Code checks each write tool's preconditions:
 | low OCR confidence on the labels | faint scans |
 | a leak-check run one short of its threshold | the check passed, just |
 
-**Sampling.** Pages above the risk threshold are all reviewed. Below it,
-a random sample from each group bounds the leak rate that could remain,
-at **0.5%**:
+**Every page** is reviewed unless the policy says `vision_review: sample`
+(the owner's decision of 22 December 2026, §14). Nothing is then estimated:
+the leaks found are the group's, as far as the reviewer sees them.
+- **A group of 800 pages or more** passes if the pages found leaking are at
+  most **0.5%** of it (4 of 800, 33 of 6,608, 250 of 50,000), every leak
+  masked and the page reviewed again, and every page reviewed. If the
+  reviewer sees at least half of all leaks, those it misses are then at
+  most 0.5% of the pages as well.
+- **A smaller group** passes with fewer than three leaks among its pages
+  below the risk threshold, as a sampled one does.
+- **A page whose review couldn't be read** isn't counted as leaking in a
+  group of 800 or more: it is quarantined, and no estimate rests on it.
+- **Why not three leaks for every group.** Three is the limit for a sample
+  of 700 to 1,550 pages. Over all of 50,000 pages, a group leaking on 0.05%
+  of them shows about 25 and would never pass, though it passes a sample 97%
+  of the time.
+- **Every run of the job counts,** sampled or not. The leaks and patterns
+  are those the job's journal holds, so running a held job again in its
+  folder, its leaks now masked, doesn't make a group pass. A new version of
+  `rfpii` is tried in a new folder.
+- **What it costs.** For 50,000 forms, about $9 to $21 of model time at
+  PRICING.md's rates, and about 9 hours at 10 pages at once, where one at a
+  time would take 40 to 100. These are estimates from single pages'
+  measured tokens and times; no job of that size has been run.
+
+**Sampling** (`vision_review: sample`). Pages above the risk threshold are
+all reviewed. Below it, a random sample from each group bounds the leak
+rate that could remain, at **0.5%**:
 - **The sample size.** 700 random pages with no leak in them, 1,150 with
   one and 1,550 with two. The sizes are set for the whole sequence: a group
   leaking at 0.5% passes it at most 5% of the time (4.69%). Each count's
@@ -495,8 +545,8 @@ at **0.5%**:
 - **Spread.** The sample is spread over a group's folders in proportion to
   their size, so no county or scanner is missed.
 
-The 2013 set, as fronts and backs, needs 1,400 of its 6,608 published
-pages. 50,000 Forms 34A in one or two groups need 700 to 1,400, plus the
+Sampled so, the 2013 set, as fronts and backs, needs 1,400 of its 6,608
+published pages. 50,000 Forms 34A in one or two groups need 700 to 1,400, plus the
 risky pages.
 
 ## 9. The release gate
@@ -506,8 +556,10 @@ A group is released only if all of these hold, checked by code:
 1. Every staged page passes `verify`: proof, signature, ledger.
 2. Every `verify --rerun` in the group passes.
 3. Every page above the risk threshold was reviewed.
-4. The random sample bounds the group's leak rate below 0.5% (§8), and
-   every leak it found was fixed.
+4. The group's leak rate is bounded (§8), and every leak found was fixed.
+   With every page reviewed: at most 0.5% of the pages leaking, or fewer
+   than three in a group under 800. With a sample: the sample reached the
+   size for the leaks it found.
 5. No pattern (§4.6) touching the group is still open.
 6. The policy that was run is the policy compiled from the instructions:
    the job's journal shows its flags on every redact call.
@@ -519,11 +571,12 @@ A group is released only if all of these hold, checked by code:
 9. The controller record (`controller.json`) loads, with its legal basis,
    purpose and the operator's role.
 
-A failed condition holds the group; the report names it. What an earlier
-run released and this one doesn't (its group held, or the form held or
-quarantined now) is taken down from `public/` to `public-withdrawn/`,
-with why, journalled and listed in the report: `public/` holds only what
-the latest run released.
+A failed condition holds the group; the report names it. The groups that
+pass are released at the end of the job, whatever happened to the others
+(§14). What an earlier run released and this one doesn't (its group held,
+or the form held or quarantined now) is taken down from `public/` to
+`public-withdrawn/`, with why, journalled and listed in the report:
+`public/` holds only what the latest run released.
 
 ## 10. Journal and report
 
@@ -544,11 +597,13 @@ reproducible from their manifests without any model.
 - the plan;
 - per file and per group: pages published and held;
 - held reasons and triage categories, with counts;
-- QA: pages reviewed (risk-ranked and random), findings confirmed, spot
+- QA: who reviewed (the vision model and its host, or the local reviewer);
+  pages reviewed (risk-ranked, and the rest), findings confirmed, spot
   masks, quarantines;
 - the held pages sent to the cloud model, and at what resolution;
 - verify results;
-- the leak-rate bound met per group;
+- the leak-rate condition per group: the share of pages leaking, or the
+  bound a sample gives;
 - defects;
 - batch roots;
 - time and model requests used;
@@ -599,7 +654,7 @@ Milestones 1 to 3 of §12, in `rust/src/job/` and `rust/src/cli_job.rs`:
 | | Built | As |
 |---|---|---|
 | 1 | `rfpii inventory`, `stats [--risk]`, `crop`, `held-view`, `diagnose`; `redact --resume --pages --base --spot-masks` | JSON tools, no model; spot masks recorded in the manifest and replayed by `verify --rerun` |
-| 2 | `rfpii job` with fixed phases; the journal; the 0.5% sampling rule (`sample.rs`); the gate with a DPIA and a controller condition; the report; `rfpii job-incident` | without models a job runs to its report, and nothing is released (conditions 3 and 4 need a review) |
+| 2 | `rfpii job` with fixed phases; the journal; the 0.5% leak-rate rules (`sample.rs`); the gate with a DPIA and a controller condition; the report; `rfpii job-incident` | without models a job runs to its report, and nothing is released (conditions 3 and 4 need a review) |
 | 3 | the models at fixed points; visual review of crops (find, then check); remediation by spot masks, patterns, quarantine and defects; held pages to the cloud as triage views and, to locate fields, at full resolution; the guard (`vlm::Guard`) and the scrubber; the canary tests | tested end to end against a stub model host |
 
 How some of it works:
@@ -621,9 +676,11 @@ How some of it works:
 - **The job file's policy wins.** With both, each field the job file's
   `policy` sets is run as set; the compiled policy fills the fields it
   leaves unset, and replaces one it sets only to hide more (ids or phones
-  whole, a larger `hide`, stamps in bands, uncertain tables not widened,
-  every page reviewed). Each compiled choice that differs is listed in the
-  report, with which was taken.
+  whole, a larger `hide`, stamps in bands, uncertain tables not widened).
+  `vision_review` hides nothing, and `every_page` is what a model fills in
+  when the instructions don't say, so the job file's `sample` stands. Each
+  compiled choice that differs is listed in the report, with which was
+  taken.
 - **Without a policy.** With no orchestrator, the job file's `policy` is
   the compiled policy; with neither, the defaults, and instructions nothing
   compiled can't be shown to be met, so nothing is released.
@@ -665,8 +722,9 @@ Not built, and why:
 - **Model fallbacks during a run.** Each role's first available model is
   chosen at start (§5); one that fails later gives no decision (the safe
   side) rather than passing to the next.
-- **Requests in parallel.** Model calls go one at a time, so each image
-  sent is journalled with its call.
+- **Other model calls in parallel.** The review of published pages runs
+  several at once (§4.5); triage and locating (§4.7), a few held pages a
+  job, still go one at a time.
 - **Milestone 4**, the evaluation of §11.
 
 ## 14. Decisions and open questions
@@ -674,16 +732,25 @@ Not built, and why:
 Decided:
 - **No one approves a job's settings.** The policy runs as compiled, and
   unclear points are settled by the rules of §3.
-- **The leak-rate bound is 0.5%:** 700 random pages per group with no
-  leak, more after a leak (§8).
+- **The leak-rate bound is 0.5%.** Where a job samples: 700 random pages
+  per group with no leak, more after a leak (§8).
 - **Held pages go to a vision model on Ollama Cloud** (§4.7): a triage view
   for every held page, and full resolution to locate fields where that
   could get a page published.
 - **The risk threshold stays at 3.** On the 2022 Forms 34A it sends about
   41% of pages to the vision review (87 of 214); that share is accepted.
 
-Open:
-- At 50,000 forms, is `--vlm-audit` on every page affordable? If so, the
-  harness's own sampling adds a second look rather than the only one.
-- Is a group released as soon as it passes, or is the whole job released
-  at once?
+Decided by the owner on 22 December 2026:
+- **Every page is reviewed by default** (`vision_review: every_page`), with
+  the reviews run in parallel. A job file can still ask for the sample. The
+  cost was put to the owner as an estimate, $9 to $21 for 50,000 forms
+  against $17,500 of sales at PRICING.md's price, with the fact that more
+  redacted crops go to the cloud (§8).
+- **The leak limit when every page is reviewed is 0.5% of the group:**
+  released if every leak found is fixed and leaks were on no more than 0.5%
+  of its pages. A group under 800 pages keeps the limit of three (§8).
+- **Passing groups are released at the end of the job.** A group the gate
+  holds doesn't hold the others, and nothing is released before the job's
+  last phase (§9).
+
+Nothing is open. The evaluation of §11 is still to be done.

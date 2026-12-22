@@ -6,10 +6,14 @@
 //!   after two rounds, or with no box (a reply that couldn't be read), it is
 //!   quarantined;
 //! - a pattern: three or more confirmed leaks of one kind in a group, or a
-//!   kind the orchestrator calls a pattern. Every page of the group with the
-//!   signals all its leaking pages share is quarantined; with no shared
-//!   signal the pattern stays open and the group is held. Either way a
-//!   defect is written, with crops of the leaking pages as published.
+//!   kind the orchestrator calls a pattern; in a group of 800 pages or more
+//!   whose every page is reviewed, leaks of one kind on more than 0.5% of
+//!   it (in the pilot, more than 0.5% would give: `sample::most_in_pilot`),
+//!   as no page is left that could share the fault unseen. Every page of
+//!   the group with the signals all its leaking pages share is quarantined;
+//!   with no shared signal the pattern stays open and the group is held.
+//!   Either way a defect is written, with crops of the leaking pages as
+//!   published.
 
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -18,6 +22,7 @@ use std::path::PathBuf;
 
 use super::plan::Unit;
 use super::run::Job;
+use super::sample;
 use super::view::{self, Region};
 
 /// Rounds of spot masks before a page still showing is quarantined.
@@ -87,6 +92,7 @@ impl Job {
             }
             self.spot_mask(phase, &redo, add)?;
             let now = self.published();
+            let mut again: BTreeMap<String, Vec<Unit>> = BTreeMap::new();
             for u in &redo {
                 let c = self.check(u);
                 for f in c.findings.iter_mut() {
@@ -97,8 +103,11 @@ impl Job {
                 c.problems.clear();
                 if now.get(&u.group).is_some_and(|g| g.contains(u)) {
                     self.verify(phase, u, true)?;
-                    self.review(phase, std::slice::from_ref(u), &why, true)?;
+                    again.entry(why).or_default().push(u.clone());
                 }
+            }
+            for (why, units) in again {
+                self.review(phase, &units, &why, true)?;
             }
         }
         for u in self.published().into_values().flatten().collect::<Vec<_>>() {
@@ -109,14 +118,30 @@ impl Job {
         Ok(())
     }
 
-    /// Patterns among a group's confirmed leaks (HARNESS.md §4.6).
+    /// The most leaks of one kind in group `gid` that are no pattern, and
+    /// whether that is a share of its pages (`sample::by_share`): of the
+    /// group planned in the pilot, of the one QA counted after it.
+    fn pattern_limit(&self, phase: &str, gid: &str, units: &[Unit]) -> (usize, bool) {
+        let every = self.every_page();
+        if phase == "pilot" {
+            let planned = self.plan.groups.iter().find(|g| g.id == gid).map_or(0, |g| g.units.len());
+            let looked = units.iter().filter(|u| self.looked(u).reviewed.is_some()).count();
+            return if sample::by_share(planned, every) { (sample::most_in_pilot(looked), true) } else { (sample::most_leaks(planned, false), false) };
+        }
+        let n = self.groups.get(gid).map_or(0, |s| s.population);
+        (sample::most_leaks(n, every), sample::by_share(n, every))
+    }
+
+    /// Patterns among a group's confirmed leaks (HARNESS.md §4.6), those an
+    /// earlier run of the job found on the pages reviewed included.
     fn patterns(&mut self, phase: &str) -> Result<()> {
+        let leaked = self.leaked();
         for (gid, units) in self.published() {
+            let (most, by_share) = self.pattern_limit(phase, &gid, &units);
             let mut by_kind: BTreeMap<String, Vec<Unit>> = BTreeMap::new();
-            for u in &units {
-                let kinds: BTreeSet<String> = self.looked(u).findings.iter().filter_map(|f| f["label"].as_str()).filter(|k| *k != "unreadable").map(String::from).collect();
-                for k in kinds {
-                    by_kind.entry(k).or_default().push(u.clone());
+            for u in units.iter().filter(|u| self.looked(u).reviewed.is_some()) {
+                for k in leaked.get(&u.name()).into_iter().flatten() {
+                    by_kind.entry(k.clone()).or_default().push(u.clone());
                 }
             }
             for (kind, leaking) in by_kind {
@@ -125,13 +150,17 @@ impl Job {
                     continue;
                 }
                 let summary: Vec<Value> = leaking.iter().map(|u| json!({"kind": kind, "signals": self.looked(u).signals.iter().map(|s| signal(s)).collect::<Vec<_>>()})).collect();
-                let called = leaking.len() < super::sample::PATTERN && self.models.as_ref().and_then(|m| m.remedy(&json!(summary), phase, &self.journal)).as_deref() == Some("pattern");
-                if leaking.len() < super::sample::PATTERN && !called {
+                let called = !by_share && leaking.len() <= most && self.models.as_ref().and_then(|m| m.remedy(&json!(summary), phase, &self.journal)).as_deref() == Some("pattern");
+                if leaking.len() <= most && !called {
                     continue;
                 }
                 let sets: Vec<BTreeSet<String>> = leaking.iter().map(|u| self.looked(u).signals.iter().map(|s| signal(s)).collect()).collect();
                 let shared: Vec<String> = sets.iter().skip(1).fold(sets[0].clone(), |a, b| a.intersection(b).cloned().collect()).into_iter().collect();
-                let defect = self.defect(&gid, &kind, &leaking, &shared)?;
+                // found by an earlier run alone: its defect stands, which
+                // shows the leaks, where these pages now show their masks
+                let earlier = self.defect_path(&gid, &kind);
+                let now = leaking.iter().any(|u| self.looked(u).findings.iter().any(|f| f["label"] == kind.as_str()));
+                let defect = if !now && earlier.exists() { earlier } else { self.defect(&gid, &kind, &leaking, &shared)? };
                 let mut quarantined = 0;
                 if !shared.is_empty() {
                     for u in units.iter().filter(|u| shared.iter().all(|s| self.looked(u).signals.iter().any(|x| signal(x) == *s))).cloned().collect::<Vec<_>>() {
@@ -145,6 +174,10 @@ impl Job {
             }
         }
         Ok(())
+    }
+
+    fn defect_path(&self, gid: &str, kind: &str) -> PathBuf {
+        self.dir.join("defects").join(format!("{}-{}.json", gid, kind))
     }
 
     /// A defect for the developers (`defects/<group>-<kind>.json`): what
@@ -164,7 +197,7 @@ impl Job {
         let findings: Vec<Value> = leaking.iter().flat_map(|u| self.looked(u).findings.iter().filter(|f| f["label"] == kind).map(|f| json!({"document": u.name(), "id": f["id"], "box": f["box"]})).collect::<Vec<_>>()).collect();
         let d = json!({"title": format!("{} leaks in group {}", kind, gid), "what": kind, "signal": shared, "pages": leaking.iter().map(Unit::name).collect::<Vec<_>>(), "findings": findings, "crops": crops,
                        "fix": "in the developers' loop, not by the harness: once a new version is released, the affected pages are run again and their masks compared with this run's"});
-        let path = self.dir.join("defects").join(format!("{}-{}.json", gid, kind));
+        let path = self.defect_path(gid, kind);
         std::fs::write(&path, serde_json::to_string_pretty(&d)?)?;
         self.journal.tool("remediate", "defect", json!({"group": gid, "kind": kind}), &d)?;
         Ok(path)

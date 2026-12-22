@@ -62,7 +62,9 @@ pub struct GroupState {
     /// set: nothing of the group is released until this is understood
     pub review_only: Option<String>,
     /// documents below the risk threshold, and how many of them were
-    /// reviewed at random, with the leaks found
+    /// reviewed at random, with the leaks found; in a large group reviewed
+    /// whole (`sample::by_share`), all its documents, those reviewed, and
+    /// those leaking
     pub population: usize,
     pub sampled: usize,
     pub sample_leaks: usize,
@@ -111,6 +113,56 @@ pub struct Job {
 
 /// The folders a job fills (HARNESS.md §1).
 pub const FOLDERS: [&str; 5] = ["staging", "public", "review", "quarantine", "defects"];
+
+/// Pages in a row whose review fails before the job stops. A page with no
+/// readable review is quarantined, which is right for one page and wrong for
+/// a model host that is down, or a budget or an account that has run out:
+/// every page left would go the same way.
+const UNANSWERED: usize = 10;
+
+/// Something the vision review found still showing on a page (`rect` in
+/// page px; None for a reply that couldn't be read).
+struct Spot {
+    label: String,
+    page: usize,
+    rect: Option<[f64; 4]>,
+    crop: String,
+    detail: Value,
+}
+
+/// What a vision review needs of the job, shared by those running at once.
+struct Look<'a> {
+    m: &'a Models,
+    journal: &'a Journal,
+    templates: &'a [Template],
+    pubkey: &'a Path,
+    staging: &'a Path,
+    ms: &'a crate::masking::MaskSettings,
+}
+
+impl Look<'_> {
+    /// Crop each page of `u`, register the crop with a guard of this
+    /// review's own, review it; what was found.
+    fn at(&self, phase: &str, u: &Unit) -> Result<Vec<Spot>> {
+        let manifest = u.at(self.staging, ".manifest.json");
+        let pages = crate::manifest::read_json(&manifest)?["pages"].as_array().map(|a| a.len()).unwrap_or(1);
+        let Some(rv) = self.m.reviewer_alone() else { bail!("no vision model") };
+        let Some(guard) = rv.finder.guard.clone() else { bail!("a review needs a guard") };
+        let mut out = Vec::new();
+        for k in 1..=pages {
+            let v = view::crop(&view::CropArgs { manifest: &manifest, region: Region::Declaration, page: k, templates: self.templates, max_side: 1800,
+                                                 pubkey: Some(self.pubkey), within: Some(self.staging), format: "jpg" })?;
+            let (sha, px) = guard.register(&v.image, &v.encoded)?;
+            self.journal.write(phase, "tool", json!({"tool": "crop", "args": {"document": u.name(), "page": k, "region": "declaration"}, "image_sha256": sha, "pixels_sha256": px}))?;
+            let page = u.page.unwrap_or(k);
+            match self.m.review(&rv, &v, self.ms, &u.name(), page, phase, self.journal) {
+                Ok(r) => out.extend(r.found.iter().map(|f| Spot { label: f.label.clone(), page, rect: Some(v.to_page(f.rect)), crop: sha.clone(), detail: r.record["find_prompt_sha256"].clone() })),
+                Err(e) => out.push(Spot { label: "unreadable".into(), page, rect: None, crop: sha, detail: json!(format!("{:#}", e)) }),
+            }
+        }
+        Ok(out)
+    }
+}
 
 impl Job {
     pub fn staging(&self) -> PathBuf {
@@ -340,7 +392,9 @@ impl Job {
     /// unit's check. A reply that can't be read is a finding too (with no
     /// box). Units already reviewed are not sent again, unless `again`.
     /// Without a review (no vision model, no local reviewer) nothing is
-    /// reviewed, and the report says so.
+    /// reviewed, and the report says so. The vision model is asked about
+    /// `models.concurrency` units at once (`review_many`), the local
+    /// reviewer, which uses this machine's cores, about one at a time.
     pub(super) fn review(&mut self, phase: &str, units: &[Unit], why: &str, again: bool) -> Result<()> {
         if !self.has_review() {
             if !units.is_empty() {
@@ -348,49 +402,92 @@ impl Job {
             }
             return Ok(());
         }
-        let ms = self.policy.mask();
-        for u in units {
-            if again || self.checks.get(&u.name()).is_none_or(|c| c.reviewed.is_none()) {
-                self.review_one(phase, u, why, &ms)?;
+        let todo: Vec<&Unit> = units.iter().filter(|u| again || self.checks.get(&u.name()).is_none_or(|c| c.reviewed.is_none())).collect();
+        if let Some(c) = self.local.clone() {
+            for u in todo {
+                self.review_local(phase, u, why, &c)?;
             }
+            return Ok(());
         }
-        Ok(())
+        self.review_many(phase, &todo, why)
     }
 
-    /// Crop each page of `u`, register the crop with the guard, review it.
-    fn review_one(&mut self, phase: &str, u: &Unit, why: &str, ms: &crate::masking::MaskSettings) -> Result<()> {
-        let manifest = u.at(&self.staging(), ".manifest.json");
-        let pages = crate::manifest::read_json(&manifest)?["pages"].as_array().map(|a| a.len()).unwrap_or(1);
-        if let Some(c) = self.local.clone() {
-            return self.review_local(phase, u, why, &manifest, pages, &c);
-        }
-        for k in 1..=pages {
-            let v = view::crop(&view::CropArgs { manifest: &manifest, region: Region::Declaration, page: k, templates: &self.templates, max_side: 1800,
-                                                 pubkey: Some(&self.pubkey), within: Some(&self.staging()), format: "jpg" })?;
-            let m = self.models.as_ref().unwrap();
-            let (sha, px) = m.guard.register(&v.image, &v.encoded)?;
-            self.journal.write(phase, "tool", json!({"tool": "crop", "args": {"document": u.name(), "page": k, "region": "declaration"}, "image_sha256": sha, "pixels_sha256": px}))?;
-            let at = u.page.unwrap_or(k);
-            let found = match m.review(&v, ms, &u.name(), at, phase, &self.journal) {
-                Ok(r) => r.found.iter().map(|f| (f.label.clone(), Some(v.to_page(f.rect)), r.record["find_prompt_sha256"].clone())).collect(),
-                Err(e) => vec![("unreadable".to_string(), None, json!(format!("{:#}", e)))],
-            };
-            let model = m.reviewer.as_ref().map(|r| r.finder.s.model.clone());
-            for (label, rect, detail) in found {
-                let id = self.journal.decision(phase, "finding", json!([format!("the checker confirmed a {} still showing", label)]), json!({"document": u.name(), "page": at, "label": label, "box": rect, "crop_sha256": sha}))?;
-                self.check(u).findings.push(json!({"id": id, "label": label, "page": at, "box": rect, "crop_sha256": sha, "model": model, "detail": detail, "fixed": false}));
+    /// The vision review of `todo`, `models.concurrency` units at once. Each
+    /// call is journalled, and its transfer recorded, as it is made; what
+    /// was found goes in the journal and on the checks in the order of
+    /// `todo`, so the findings and what follows from them don't depend on
+    /// which reply came first. An error (a page that no longer verifies, a
+    /// record that can't be written) stops the rest, and so do
+    /// `UNANSWERED` pages in a row without a review.
+    fn review_many(&mut self, phase: &str, todo: &[&Unit], why: &str) -> Result<()> {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        let (staging, ms) = (self.staging(), self.policy.mask());
+        let workers = self.spec.models.concurrency.clamp(1, todo.len().max(1));
+        let Job { models: Some(m), journal, templates, pubkey, checks, .. } = self else { return Ok(()) };
+        let look = Look { m, journal, templates, pubkey, staging: &staging, ms: &ms };
+        let model = m.reviewer.as_ref().map(|r| r.finder.s.model.clone());
+        let (next, stop) = (AtomicUsize::new(0), AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            for _ in 0..workers {
+                let (tx, look, next, stop) = (tx.clone(), &look, &next, &stop);
+                s.spawn(move || {
+                    while !stop.load(SeqCst) {
+                        let i = next.fetch_add(1, SeqCst);
+                        let Some(u) = todo.get(i) else { break };
+                        let r = look.at(phase, u);
+                        if r.is_err() {
+                            stop.store(true, SeqCst);
+                        }
+                        if tx.send((i, r)).is_err() {
+                            break;
+                        }
+                    }
+                });
             }
-        }
-        self.check(u).reviewed = Some(why.to_string());
-        Ok(())
+            drop(tx);
+            // replies ahead of their turn wait for it
+            let mut early: BTreeMap<usize, Result<Vec<Spot>>> = BTreeMap::new();
+            let (mut turn, mut unanswered) = (0, 0);
+            let done = || -> Result<()> {
+                for (i, r) in rx {
+                    early.insert(i, r);
+                    while let Some(r) = early.remove(&turn) {
+                        let u = todo[turn];
+                        turn += 1;
+                        let c = checks.entry(u.name()).or_default();
+                        let spots = r?;
+                        let failed = spots.iter().find(|f| f.rect.is_none()).map(|f| f.detail.clone());
+                        unanswered = if failed.is_some() { unanswered + 1 } else { 0 };
+                        if unanswered >= UNANSWERED {
+                            bail!("{} pages in a row could not be reviewed (the last: {}); nothing staged is lost: run the job again once the vision model answers, or with a larger budget", unanswered, failed.unwrap_or_default().as_str().unwrap_or(""));
+                        }
+                        for f in spots {
+                            let id = journal.decision(phase, "finding", json!([format!("the checker confirmed a {} still showing", f.label)]), json!({"document": u.name(), "page": f.page, "label": f.label, "box": f.rect, "crop_sha256": f.crop}))?;
+                            c.findings.push(json!({"id": id, "label": f.label, "page": f.page, "box": f.rect, "crop_sha256": f.crop, "model": model, "detail": f.detail, "fixed": false}));
+                        }
+                        c.reviewed = Some(why.to_string());
+                    }
+                }
+                Ok(())
+            };
+            // (`done` ends with the channel, or at the first error)
+            let r = done();
+            if r.is_err() {
+                stop.store(true, SeqCst);
+            }
+            r
+        })
     }
 
     /// The local review of `u` (stage C): each page as published and
     /// verified, whole, read by M1 and M2 and each field checked by R1, on
     /// this machine; finds from the declaration down count, as the vision
     /// review looks there. Nothing is sent anywhere, so nothing is spent.
-    fn review_local(&mut self, phase: &str, u: &Unit, why: &str, manifest: &Path, pages: usize, c: &crate::nn::Checked) -> Result<()> {
+    fn review_local(&mut self, phase: &str, u: &Unit, why: &str, c: &crate::nn::Checked) -> Result<()> {
+        let manifest = &u.at(&self.staging(), ".manifest.json");
         let m = crate::manifest::read_json(manifest)?;
+        let pages = m["pages"].as_array().map(|a| a.len()).unwrap_or(1);
         for k in 1..=pages {
             let v = view::crop(&view::CropArgs { manifest, region: Region::Page, page: k, templates: &self.templates, max_side: i32::MAX,
                                                  pubkey: Some(&self.pubkey), within: Some(&self.staging()), format: "jpg" })?;
@@ -435,7 +532,10 @@ impl Job {
         let all: BTreeSet<String> = pilot_pub.iter().map(Unit::name).collect();
         self.qa("pilot", &pilot_pub, &all)?;
         self.rank("pilot")?;
+        let t0 = std::time::Instant::now();
         self.review("pilot", &pilot_pub, "pilot", false)?;
+        // the run reviews every page as the pilot did, unless it samples
+        let secs = if self.every_page() { secs + t0.elapsed().as_secs_f64() } else { secs };
         self.remediate("pilot")?;
         // going on: a group publishing less than half its pilot, or with a
         // leak remediation couldn't clear, is held for review; the pilot
@@ -504,10 +604,48 @@ impl Job {
             let rest: Vec<(String, Unit)> = items.iter().filter(|(_, u)| !risky.contains(u)).cloned().collect();
             self.review("qa", &risky, "risk", false)?;
             let (sampled, leaks) = self.sample(gid, &rest)?;
+            let counted = if sample::by_share(n, self.every_page()) {
+                // the whole group, its riskiest pages too
+                let looked = units.iter().filter(|u| self.looked(u).reviewed.is_some()).count();
+                let leaked = self.leaked();
+                (n, looked, self.plan.units().filter(|u| u.group == *gid && leaked.contains_key(&u.name())).count())
+            } else {
+                (rest.len(), sampled, leaks)
+            };
             let state = self.groups.entry(gid.clone()).or_default();
-            (state.population, state.sampled, state.sample_leaks) = (rest.len(), sampled, leaks);
+            (state.population, state.sampled, state.sample_leaks) = counted;
         }
         Ok(())
+    }
+
+    /// The documents a review confirmed a leak on, and of which kinds, in
+    /// this run or an earlier one of the job, from the journal: a held job
+    /// run again finds its leaks masked, which doesn't make its groups
+    /// cleaner. A page whose review couldn't be read is quarantined, not
+    /// released on an estimate, so it isn't one.
+    pub(super) fn leaked(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for e in self.journal.events().iter().filter(|e| e["choice"] == "finding" && e["label"] != "unreadable") {
+            if let (Some(d), Some(k)) = (e["document"].as_str(), e["label"].as_str()) {
+                out.entry(d.into()).or_default().insert(k.into());
+            }
+        }
+        out
+    }
+
+    /// Whether every published page is reviewed (the policy's default), not
+    /// the riskiest and a sample.
+    pub(super) fn every_page(&self) -> bool {
+        self.policy.vision_review == Review::EveryPage && self.has_review()
+    }
+
+    /// Why the budget can't take a review of every page, if it can't: a
+    /// page the review can't be asked about is quarantined, so a budget
+    /// short of one request a page is refused before anything runs.
+    fn review_refusal(&self) -> Option<String> {
+        let budget = self.spec.budget.model_requests? as usize;
+        let n = self.plan.units().count();
+        (self.every_page() && self.local.is_none() && budget < n).then(|| format!("reviewing every page takes at least one model request each for {} documents and the budget is {}: raise budget.model_requests, or set policy.vision_review to sample", n, budget))
     }
 
     /// The random sample of a group's pages below the risk threshold
@@ -517,26 +655,26 @@ impl Job {
     /// pattern). Pages reviewed and leaks found among them.
     /// With no review the pages are recorded as not reviewed and nothing is
     /// sampled; the local reviewer, when it is the job's review (stage C),
-    /// samples as the vision review does.
+    /// samples as the vision review does. Under `every_page` all are drawn.
+    /// A page an earlier run of the job found leaking counts as it did then.
     fn sample(&mut self, gid: &str, rest: &[(String, Unit)]) -> Result<(usize, usize)> {
         if !self.has_review() {
             self.review("qa", &rest.iter().map(|(_, u)| u.clone()).collect::<Vec<_>>(), "sample", false)?;
             return Ok((0, 0));
         }
+        let (every, before) = (self.every_page(), self.leaked());
         let mut drawn: Vec<Unit> = Vec::new();
         let mut leaks = 0;
         loop {
-            let want = match self.policy.vision_review {
-                Review::EveryPage => Some(rest.len()),
-                Review::Sample => sample::sample_size(rest.len(), leaks),
-            };
+            let want = if every { Some(rest.len()) } else { sample::sample_size(rest.len(), leaks) };
             let Some(k) = want.filter(|&k| k > drawn.len()) else { break };
             let left: Vec<(String, Unit)> = rest.iter().filter(|(_, u)| !drawn.contains(u)).cloned().collect();
             let more = sample::spread(&left, k - drawn.len(), sample::seed(self.plan.seed, &format!("review:{}:{}", gid, drawn.len())));
-            self.review("qa", &more, "sample", false)?;
+            self.review("qa", &more, if every { "every page" } else { "sample" }, false)?;
             drawn.extend(more);
-            leaks = drawn.iter().filter(|u| self.checks.get(&u.name()).is_some_and(|c| !c.findings.is_empty())).count();
-            self.journal.decision("qa", "sample", json!([format!("{} of {} pages reviewed at random, {} with leaks", drawn.len(), rest.len(), leaks)]), json!({"group": gid}))?;
+            leaks = drawn.iter().filter(|u| !self.looked(u).findings.is_empty() || before.contains_key(&u.name())).count();
+            let (choice, how) = if every { ("every page", "below the risk threshold reviewed") } else { ("sample", "reviewed at random") };
+            self.journal.decision("qa", choice, json!([format!("{} of {} pages {}, {} with leaks", drawn.len(), rest.len(), how, leaks)]), json!({"group": gid}))?;
         }
         Ok((drawn.len(), leaks))
     }
@@ -638,7 +776,7 @@ impl Job {
     /// was released, 2 if anything was held or stays in staging.
     pub fn run(&mut self) -> Result<i32> {
         self.write_plan()?;
-        match self.plan.refusal(self.spec.budget.hours) {
+        match self.plan.refusal(self.spec.budget.hours).or_else(|| self.review_refusal()) {
             Some(why) => {
                 self.journal.decision("plan", "stop", json!([why.clone()]), json!({}))?;
                 self.stopped = Some(why);
